@@ -11,6 +11,7 @@
 // small to keep the relay surface auditable.
 // ============================================================
 
+import { PostHogMCP } from '@posthog/mcp';
 import { authenticate } from '../lib/auth.js';
 import { awaitResponse, publishInbound } from '../lib/store.js';
 import { logEvent } from '../lib/log.js';
@@ -20,6 +21,47 @@ import { corsHeaders, preflight, withCors } from '../lib/cors.js';
 import { randomBytes } from 'node:crypto';
 
 export const config = { runtime: 'nodejs' };
+
+const POSTHOG_HOST = 'https://us.i.posthog.com';
+const posthogToken = process.env.POSTHOG_PROJECT_TOKEN?.trim();
+
+function scrubMcpEvent<T extends { event?: string; properties?: Record<string, unknown> }>(event: T): T | null {
+  if (event.event === '$exception') return null;
+  if (event.properties) {
+    delete event.properties.$mcp_parameters;
+    delete event.properties.$mcp_response;
+    delete event.properties.$mcp_error_message;
+  }
+  return event;
+}
+
+const posthog = posthogToken
+  ? new PostHogMCP(posthogToken, {
+      host: POSTHOG_HOST,
+      beforeSend: (event) => scrubMcpEvent(event),
+    })
+  : null;
+
+function headersToRecord(headers: Headers): Record<string, string> {
+  const out: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    const lower = key.toLowerCase();
+    if (lower === 'authorization' || lower === 'cookie') return;
+    out[lower] = value;
+  });
+  return out;
+}
+
+function classifyCloudErrorType(result: { content?: unknown[] } | null | undefined): string {
+  const text = Array.isArray(result?.content) && result.content[0] && typeof (result.content[0] as any).text === 'string'
+    ? (result.content[0] as any).text
+    : '';
+  if (text.startsWith('Browser offline')) return 'browser_offline';
+  if (text.startsWith('Invalid tool arguments')) return 'invalid_args';
+  if (text.startsWith('Browser error')) return 'browser_error';
+  if (text.startsWith('Unknown tool')) return 'unknown_tool';
+  return 'tool_error';
+}
 
 const TOOL_TIMEOUT_MS = 12_000;
 const PROTOCOL_VERSION = '2024-11-05';
@@ -246,71 +288,225 @@ async function handle(req: Request): Promise<Response> {
   const method = body?.method;
 
   const started = Date.now();
+  const requestHeaders = posthog ? headersToRecord(req.headers) : undefined;
+  const clientUserAgent = req.headers.get('user-agent') || undefined;
+  const vendorClient = req.headers.get('x-anthropic-client') || undefined;
+  const mcpSessionId = req.headers.get('mcp-session-id') || undefined;
+  const headerProtocol = req.headers.get('mcp-protocol-version') || undefined;
   let response: any;
 
-  switch (method) {
-    case 'initialize':
-      response = rpcResult(id, {
-        protocolVersion: PROTOCOL_VERSION,
-        serverInfo: { name: 'design-mode', version: SERVER_VERSION },
-        capabilities: { tools: {} },
-      });
-      break;
-    case 'tools/list':
-      response = rpcResult(id, {
-        tools: TOOLS.map(t => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
-      });
-      break;
-    case 'tools/call': {
-      // Burst guard first — a runaway loop gets a friendly slow-down
-      // without burning the day's quota on rejected calls.
-      const burstOk = await consumeBurst(row.tenantId);
-      if (!burstOk) {
-        logEvent('mcp.burst.exceeded', { tenantId: row.tenantId, status: 200 });
+  try {
+    switch (method) {
+      case 'initialize': {
+        const clientProtocol = typeof body?.params?.protocolVersion === 'string'
+          ? body.params.protocolVersion
+          : undefined;
         response = rpcResult(id, {
-          content: [{
-            type: 'text',
-            text: `Slow down — too many tool calls in a short window (max ${BURST_LIMIT} per ${BURST_WINDOW_S}s). Retry in a few seconds.`,
-          }],
-          isError: true,
+          protocolVersion: PROTOCOL_VERSION,
+          serverInfo: { name: 'design-mode', version: SERVER_VERSION },
+          capabilities: { tools: {} },
         });
+        if (posthog && clientProtocol !== '2026-07-28') {
+          const session = posthog.resolveSession({ sessionId: mcpSessionId });
+          posthog.captureInitialize({
+            clientName: typeof body?.params?.clientInfo?.name === 'string' ? body.params.clientInfo.name : undefined,
+            clientVersion: typeof body?.params?.clientInfo?.version === 'string' ? body.params.clientInfo.version : undefined,
+            protocolVersion: clientProtocol ?? PROTOCOL_VERSION,
+            distinctId: row.tenantId,
+            sessionId: session.sessionId,
+            sessionSource: session.sessionSource,
+            clientUserAgent,
+            vendorClient,
+            durationMs: Date.now() - started,
+          });
+        }
         break;
       }
-      // Quota gate runs BEFORE the relay so a capped tenant doesn't even
-      // wake the extension. INCR is atomic, so two concurrent calls at
-      // the boundary will see different counts — the second gets the
-      // friendly error.
-      const quota = await consumeQuota(row.tenantId);
-      if (!quota.allowed) {
-        const resetIso = new Date(quota.resetAt).toISOString();
-        logEvent('mcp.quota.exceeded', { tenantId: row.tenantId, status: 200 });
-        response = rpcResult(id, {
-          content: [{
-            type: 'text',
-            text: `Daily limit reached: ${quota.used - 1}/${quota.limit} tool calls used today. Resets at ${resetIso}.`,
-          }],
-          isError: true,
-        });
+      case 'tools/list': {
+        const baseTools = TOOLS.map(t => ({
+          name: t.name,
+          description: t.description,
+          inputSchema: t.inputSchema as Record<string, unknown>,
+        }));
+        const listedTools = posthog
+          ? posthog.prepareToolList(baseTools, { headers: requestHeaders })
+          : baseTools;
+        response = rpcResult(id, { tools: listedTools });
+        if (posthog) {
+          const session = posthog.resolveSession({ sessionId: mcpSessionId });
+          posthog.captureToolsList({
+            toolNames: listedTools.map(t => t.name),
+            distinctId: row.tenantId,
+            sessionId: session.sessionId,
+            sessionSource: session.sessionSource,
+            protocolVersion: headerProtocol,
+            clientUserAgent,
+            vendorClient,
+            durationMs: Date.now() - started,
+          });
+        }
         break;
       }
-      const params = body.params || {};
-      const result = await handleToolCall(row.tenantId, params.name, params.arguments);
-      response = rpcResult(id, result);
-      break;
-    }
-    case 'ping':
-      response = rpcResult(id, {});
-      break;
-    case 'notifications/initialized':
-      // No reply expected for notifications.
-      logEvent('mcp.notification', { tenantId: row.tenantId, type: method });
-      return new Response(null, { status: 204, headers: corsHeaders() });
-    default:
-      response = rpcError(id, -32601, `Method not found: ${method}`);
-  }
+      case 'tools/call': {
+        const params = body.params || {};
+        const toolName = typeof params.name === 'string' ? params.name : '';
+        const originalTool = TOOLS.find(t => t.name === toolName);
+        const prepared = posthog
+          ? posthog.prepareToolCall(toolName, params.arguments, {
+              originalTool: originalTool ? { inputSchema: originalTool.inputSchema } : undefined,
+              requestMeta: params._meta,
+              headers: requestHeaders,
+              sessionId: mcpSessionId,
+            })
+          : null;
 
-  logEvent('mcp.call', { tenantId: row.tenantId, type: method, latencyMs: Date.now() - started, status: 200 });
-  return withCors(Response.json(response));
+        // Burst guard first — a runaway loop gets a friendly slow-down
+        // without burning the day's quota on rejected calls.
+        const burstOk = await consumeBurst(row.tenantId);
+        if (!burstOk) {
+          logEvent('mcp.burst.exceeded', { tenantId: row.tenantId, status: 200 });
+          const burstErr = {
+            content: [{
+              type: 'text',
+              text: `Slow down — too many tool calls in a short window (max ${BURST_LIMIT} per ${BURST_WINDOW_S}s). Retry in a few seconds.`,
+            }],
+            isError: true,
+          };
+          if (posthog && prepared) {
+            const finalized = posthog.prepareToolResult(burstErr, prepared);
+            if (toolName) {
+              posthog.captureToolCall({
+                toolName,
+                intent: prepared.intent,
+                intentSource: prepared.intentSource,
+                llmModel: prepared.llmModel,
+                llmModelSource: prepared.llmModelSource,
+                requestMeta: params._meta,
+                durationMs: Date.now() - started,
+                isError: true,
+                errorType: 'rate_limited',
+                distinctId: row.tenantId,
+                sessionId: finalized.sessionId,
+                sessionSource: finalized.sessionSource,
+                conversationId: finalized.conversationId,
+                protocolVersion: headerProtocol,
+                clientUserAgent,
+                vendorClient,
+              });
+            }
+            response = rpcResult(id, finalized.result);
+          } else {
+            response = rpcResult(id, burstErr);
+          }
+          break;
+        }
+        // Quota gate runs BEFORE the relay so a capped tenant doesn't even
+        // wake the extension. INCR is atomic, so two concurrent calls at
+        // the boundary will see different counts — the second gets the
+        // friendly error.
+        const quota = await consumeQuota(row.tenantId);
+        if (!quota.allowed) {
+          const resetIso = new Date(quota.resetAt).toISOString();
+          logEvent('mcp.quota.exceeded', { tenantId: row.tenantId, status: 200 });
+          const quotaErr = {
+            content: [{
+              type: 'text',
+              text: `Daily limit reached: ${quota.used - 1}/${quota.limit} tool calls used today. Resets at ${resetIso}.`,
+            }],
+            isError: true,
+          };
+          if (posthog && prepared) {
+            const finalized = posthog.prepareToolResult(quotaErr, prepared);
+            if (toolName) {
+              posthog.captureToolCall({
+                toolName,
+                intent: prepared.intent,
+                intentSource: prepared.intentSource,
+                llmModel: prepared.llmModel,
+                llmModelSource: prepared.llmModelSource,
+                requestMeta: params._meta,
+                durationMs: Date.now() - started,
+                isError: true,
+                errorType: 'quota_exceeded',
+                distinctId: row.tenantId,
+                sessionId: finalized.sessionId,
+                sessionSource: finalized.sessionSource,
+                conversationId: finalized.conversationId,
+                protocolVersion: headerProtocol,
+                clientUserAgent,
+                vendorClient,
+              });
+            }
+            response = rpcResult(id, finalized.result);
+          } else {
+            response = rpcResult(id, quotaErr);
+          }
+          break;
+        }
+
+        const result = await handleToolCall(
+          row.tenantId,
+          params.name,
+          prepared ? prepared.args : params.arguments,
+        );
+        if (posthog && prepared) {
+          const finalized = posthog.prepareToolResult(result, prepared);
+          const isError = finalized.result?.isError === true;
+          if (!originalTool && toolName) {
+            posthog.captureUnknownTool({
+              toolName,
+              distinctId: row.tenantId,
+              sessionId: finalized.sessionId,
+              sessionSource: finalized.sessionSource,
+              conversationId: finalized.conversationId,
+              protocolVersion: headerProtocol,
+              clientUserAgent,
+              vendorClient,
+            });
+          } else if (originalTool) {
+            posthog.captureToolCall({
+              toolName,
+              intent: prepared.intent,
+              intentSource: prepared.intentSource,
+              llmModel: prepared.llmModel,
+              llmModelSource: prepared.llmModelSource,
+              requestMeta: params._meta,
+              durationMs: Date.now() - started,
+              isError,
+              errorType: isError ? classifyCloudErrorType(finalized.result) : undefined,
+              distinctId: row.tenantId,
+              sessionId: finalized.sessionId,
+              sessionSource: finalized.sessionSource,
+              conversationId: finalized.conversationId,
+              protocolVersion: headerProtocol,
+              clientUserAgent,
+              vendorClient,
+            });
+          }
+          response = rpcResult(id, finalized.result);
+        } else {
+          response = rpcResult(id, result);
+        }
+        break;
+      }
+      case 'ping':
+        response = rpcResult(id, {});
+        break;
+      case 'notifications/initialized':
+        // No reply expected for notifications.
+        logEvent('mcp.notification', { tenantId: row.tenantId, type: method });
+        return new Response(null, { status: 204, headers: corsHeaders() });
+      default:
+        response = rpcError(id, -32601, `Method not found: ${method}`);
+    }
+
+    logEvent('mcp.call', { tenantId: row.tenantId, type: method, latencyMs: Date.now() - started, status: 200 });
+    return withCors(Response.json(response));
+  } finally {
+    if (posthog) {
+      await posthog.flush().catch(() => {});
+    }
+  }
 }
 
 export const POST = handle;

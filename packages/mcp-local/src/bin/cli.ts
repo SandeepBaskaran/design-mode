@@ -9,6 +9,8 @@
  * 3. Prints beautiful terminal output with connection instructions
  */
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { PostHog } from '@posthog/mcp';
+import { createLocalPostHog } from '../analytics.js';
 import { createMcpServer } from '../mcp-server.js';
 import { isExtensionConnected } from '../websocket-server.js';
 import { claimOrAttach, createResilientToolDispatch, probeOwnerHealth, type LocalBridge } from '../owner-bridge.js';
@@ -28,8 +30,10 @@ const bold = (s: string) => `\x1b[1m${s}\x1b[0m`;
 const log = (...args: any[]) => console.error(...args);
 
 let activeBridge: LocalBridge | null = null;
+let activePosthog: PostHog | null = null;
 const { shutdown, isShuttingDown } = createProcessShutdown({
   getBridge: () => activeBridge,
+  onShutdown: () => activePosthog?.shutdown(),
   exit: (code) => process.exit(code),
 });
 
@@ -82,7 +86,11 @@ async function boot() {
         log(`  ${green('✓')} Previous owner closed; this client now owns ${cyan(`localhost:${port}`)}`);
       }
     });
-    const mcpServer = createMcpServer(dispatch);
+    activePosthog = createLocalPostHog();
+    const mcpServer = createMcpServer(dispatch, {
+      posthog: activePosthog,
+      logger: (message) => log('[PostHog]', message),
+    });
     const transport = new StdioServerTransport();
 
     log(`  ${green('\u2713')} MCP server initializing on ${cyan('stdio')} transport`);
