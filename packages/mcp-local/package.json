@@ -17,11 +17,11 @@
   "dependencies": {
     "@design-mode/shared": "*",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "ws": "^8.23.0",
+    "ws": "^8.23.1",
     "zod": "3.25.76"
   },
   "devDependencies": {
-    "@types/node": "^22.20.5",
+    "@types/node": "^22.20.7",
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.15",
     "typescript": "^5.7.0"
