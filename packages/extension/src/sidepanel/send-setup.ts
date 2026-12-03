@@ -180,7 +180,7 @@ export function renderSendSetupDialog(m: SendSetupModel, deps: SendSetupDeps): s
     intro = m.changeCount > 0
       ? 'Your agent is connected. Send ' + m.changeCount + ' change' + (m.changeCount === 1 ? '' : 's') + ' now.'
       : 'Your agent is connected.';
-    body = p('Press <b>Send to Agent</b>. The agent implements your changes and marks each one done in the Changes tab.');
+    body = p('Press <b>Send to agent</b>. The agent implements your changes and marks each one done in the Changes tab.');
   }
 
   const canSend = step === 'ready';
@@ -198,6 +198,6 @@ export function renderSendSetupDialog(m: SendSetupModel, deps: SendSetupDeps): s
     '<span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;flex-shrink:0;background:' + status.dot + ';"></span><span>' + esc(status.text) + '</span></div>' +
     '<div style="display:flex;gap:6px;">' +
     '<button type="button" data-dm-action="send-setup-recheck" data-dm-setup-step="recheck" style="' + BTN_SECONDARY + 'flex:1;">Re-check</button>' +
-    '<button type="button" data-dm-action="send-setup-send" ' + (canSend ? '' : 'disabled aria-disabled="true" ') + 'style="' + BTN_PRIMARY + 'flex:1;' + (canSend ? '' : 'opacity:.5;cursor:default;') + '">Send to Agent</button>' +
+    '<button type="button" data-dm-action="send-setup-send" ' + (canSend ? '' : 'disabled aria-disabled="true" ') + 'style="' + BTN_PRIMARY + 'flex:1;' + (canSend ? '' : 'opacity:.5;cursor:default;') + '">Send to agent</button>' +
     '</div></div></div>';
 }

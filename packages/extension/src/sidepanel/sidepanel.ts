@@ -29,6 +29,7 @@ import { escapeAttr, rgbToHex } from '../content/helpers';
 import { sizeFieldView, type AuthoredDimension } from '../content/authored-sizing';
 import { AGENT_COMMAND_MARKDOWN, AGENT_TOOLS } from './agent-workflow';
 import { localMcpCommand, localMcpConfig, renderSendSetupDialog, sendSetupStep, type SendSetupModel } from './send-setup';
+import { renderHoverGuideView as renderHoverGuideMarkup } from './hover-guide';
 import { reviewFile, shotsFromCapture } from './review-export';
 import { changeGroupKey, styleChangeGroupKey, collectGroupRevertIds } from './change-group';
 import { changeGroupIsStale } from './change-staleness';
@@ -235,11 +236,15 @@ let inspecting = true;
 // guide (hoverGuideProceeded gates "Continue anyway"). Both reset when hover
 // returns so the panel auto-restores the normal experience.
 let hoverAvailable = true;
+let hoverGuideConsent = false;
 let hoverGuideProceeded = false;
 function applyHoverAvailable(next: boolean) {
   if (next === hoverAvailable) return;
   hoverAvailable = next;
-  if (next) hoverGuideProceeded = false;
+  if (next) {
+    hoverGuideConsent = false;
+    hoverGuideProceeded = false;
+  }
 }
 // While a comment composer is open (add / edit / region) we suspend inspect
 // so page clicks don't hijack what the user is annotating, then restore it.
@@ -811,7 +816,7 @@ function resetInspectorTarget() {
   awaitingRegionDraw = false; regionCommentPending = false;
   editingCommentId = null; viewingCommentId = null; deletingCommentId = null;
   inspectSuspendedForComment = false; inspectWasOnBeforeComment = false;
-  pageSealed = false; inspectWrapperOptedIn = false; hoverAvailable = true; hoverGuideProceeded = false;
+  pageSealed = false; inspectWrapperOptedIn = false; hoverAvailable = true; hoverGuideConsent = false; hoverGuideProceeded = false;
   motionForcedTrigger = null; pageForcedState = null; previewingOriginal = false; animationsFrozen = false;
   computedCssOpen = false; computedCssText = ''; activeColorPickerProp = null;
   tokensDropdownProp = null; tokenBadgeMenuProp = null; tokenPickerProp = null; shadowMenuProp = null;
@@ -7055,7 +7060,7 @@ function renderLiveFeedbackStatus(): string {
   if (mcpMode !== 'local' || !feedbackSession) return '';
   const stopped = feedbackSession.state === 'stopped';
   const label = stopped ? 'Stopped' : feedbackSession.state === 'waiting' ? 'Waiting for feedback' : 'Implementing';
-  const detail = stopped ? 'The extension cannot cancel commands already running in your agent; they may still finish. Run /design-mode again to start a new loop.' : feedbackSession.state === 'waiting' ? 'Make your edits, then Send to your AI agent.' : 'You can keep editing. Send the next round when the agent is waiting.';
+  const detail = stopped ? 'The extension cannot cancel commands already running in your agent; they may still finish. Run /design-mode again to start a new loop.' : feedbackSession.state === 'waiting' ? 'Make your edits, then press Send to agent.' : 'You can keep editing. Send the next round when the agent is waiting.';
   return '<div style="padding:8px 12px 0;display:flex;gap:8px;align-items:center;">' +
     '<div role="status" aria-live="polite" style="flex:1;min-width:0;font-size:10px;line-height:1.5;color:var(--dm-text-secondary);"><strong style="color:var(--dm-text);">Live feedback · ' + label + '</strong><div>' + detail + '</div></div>' +
     (stopped ? '' : '<button data-dm-action="stop-live-feedback" title="End feedback rounds. Commands already running in your agent may still finish." style="padding:6px 9px;border-radius:5px;border:1px solid var(--dm-btn-border);background:var(--dm-btn-bg);color:var(--dm-danger);font:inherit;font-size:11px;cursor:pointer;">Stop</button>') + '</div>';
@@ -7087,8 +7092,8 @@ function renderStickyBottom(): string {
     ? '<span aria-hidden="true" style="width:6px;height:6px;border-radius:50%;background:' + statusDotColor + ';flex-shrink:0;"></span>'
     : '';
   return '<div style="border-top:1px solid var(--dm-separator-strong);flex-shrink:0;background:var(--dm-bg);position:sticky;bottom:0;z-index:10;">' + renderLiveFeedbackStatus() + '<div class="dm-handoff-actions" style="display:flex;gap:8px;padding:10px 12px;">' +
-    '<button id="dm-copy-prompt-btn" data-dm-action="copy-prompt"' + (copyDis ? ' disabled aria-disabled="true"' : '') + ' title="' + escapeAttr(copyTitle) + '" style="' + copyS + '">' + icon('clipboard', 13) + ' Copy as Prompt</button>' +
-    '<button id="dm-send-agent-btn" data-dm-action="send-to-agent"' + (sendDis ? ' disabled aria-disabled="true"' : '') + ' title="' + escapeAttr(sendTitle) + '" style="' + sendS + '">' + icon('send', 13) + (Date.now() < feedbackSentUntil ? ' Sent!' : ' Send to your AI agent') + statusDot + '</button></div></div>';
+    '<button id="dm-copy-prompt-btn" data-dm-action="copy-prompt"' + (copyDis ? ' disabled aria-disabled="true"' : '') + ' title="' + escapeAttr(copyTitle) + '" style="' + copyS + '">' + icon('clipboard', 13) + ' Copy as prompt</button>' +
+    '<button id="dm-send-agent-btn" data-dm-action="send-to-agent"' + (sendDis ? ' disabled aria-disabled="true"' : '') + ' title="' + escapeAttr(sendTitle) + '" style="' + sendS + '">' + icon('send', 13) + (Date.now() < feedbackSentUntil ? ' Sent!' : ' Send to agent') + statusDot + '</button></div></div>';
 }
 
 // First-run guidance for "Send to Agent": shown when the button is clicked
@@ -10089,32 +10094,8 @@ function renderFileAccessView(): string {
 // (turn touch emulation off; width is irrelevant) and a "Continue anyway"
 // escape. Auto-dismisses when hover returns (applyHoverAvailable resets it).
 function renderHoverGuideView(): string {
-  const card = 'background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);border-radius:8px;padding:14px;';
-  const primaryBtn = 'display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:10px 12px;background:var(--dm-text);border:1px solid var(--dm-text);border-radius:6px;color:var(--dm-bg);cursor:pointer;font-size:12px;font-weight:600;font-family:inherit;';
-  const b = (t: string) => '<strong style="color:var(--dm-text);">' + t + '</strong>';
-  const li = (t: string) => '<li style="margin:0 0 6px 0;font-size:12px;line-height:1.5;color:var(--dm-text-secondary);">' + t + '</li>';
-
-  const steps = IS_SAFARI
-    ? li('Leave touch emulation and return to a normal macOS Safari webpage for mouse hover. Dock Web Inspector and use Design Mode’s own picker.')
-    : IS_FIREFOX
-    ? li('In the ' + b('Responsive Design Mode') + ' toolbar, click the ' + b('touch simulation') + ' button (the finger / pointer icon) to turn it ' + b('off') + '.') +
-      li('Keep any width you like — only touch simulation matters for hover.')
-    : li('Click the ' + b('⋮') + ' menu in the device toolbar, then ' + b('Add device type') + ' (skip if you see ' + b('Remove device type') + ' already there).') +
-      li('Open the ' + b('device type') + ' dropdown and pick ' + b('Desktop') + ' or ' + b('Mobile (no touch)') + '.') +
-      li('Keep ' + b('Dimensions') + ' on ' + b('Responsive') + ' and drag to any width — width doesn’t affect hover.');
-
-  return '<div style="padding:16px;">' +
-    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;">' +
-    '<span style="display:flex;color:var(--dm-text-secondary);">' + icon('mousePointer2', 14) + '</span>' +
-    '<span style="font-size:14px;font-weight:600;color:var(--dm-text);">Hover is off in responsive mode</span></div>' +
-    '<div style="' + card + '">' +
-    '<p style="margin:0 0 10px 0;font-size:12px;line-height:1.5;color:var(--dm-text-secondary);">Your browser is emulating touch, and touch has no hover — so element preview is off. Tapping still selects.</p>' +
-    '<p style="margin:0 0 6px 0;font-size:11px;font-weight:600;color:var(--dm-text-muted);text-transform:uppercase;letter-spacing:0.3px;">Get hover back</p>' +
-    '<ul style="margin:0 0 12px 0;padding-left:18px;">' + steps + '</ul>' +
-    '<p style="font-size:12px;line-height:1.5;color:var(--dm-text-secondary);">The panel returns to normal on its own when hover is available again.</p>' +
-    '<button data-dm-action="hover-guide-proceed" style="' + primaryBtn + '">Continue anyway — tap to select</button>' +
-    '</div>' +
-    '</div>';
+  const browser = IS_SAFARI ? 'safari' : IS_FIREFOX ? 'firefox' : 'chrome';
+  return renderHoverGuideMarkup({ browser, consentChecked: hoverGuideConsent }, { icon });
 }
 
 function renderContributeView(): string {
@@ -10625,7 +10606,8 @@ function setupDelegation() {
           break;
         }
         case 'inspect-wrapper': inspectWrapperOptedIn = true; runInspectorAction(refreshDomTree(operation)); break;
-        case 'hover-guide-proceed': hoverGuideProceeded = true; render(); break;
+        case 'hover-guide-consent': hoverGuideConsent = (actionBtn as HTMLInputElement).checked; render(); break;
+        case 'hover-guide-proceed': if (hoverGuideConsent) { hoverGuideProceeded = true; render(); } break;
         case 'copy-prompt': runInspectorAction(copyPrompt(operation)); break;
         case 'send-to-agent': runInspectorAction(sendToAgent(operation)); break;
         case 'stop-live-feedback': void runInspectorAction(stopLiveFeedback(operation)); break;

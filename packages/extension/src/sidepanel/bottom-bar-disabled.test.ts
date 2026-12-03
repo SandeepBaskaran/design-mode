@@ -42,5 +42,5 @@ test('Send confirmation survives rerenders until its deadline', () => {
   assert.match(context.render(), / Sent!<\/button>/);
   now = 2500;
   assert.doesNotMatch(context.render(), / Sent!<\/button>/);
-  assert.match(context.render(), /Send to your AI agent/);
+  assert.match(context.render(), /Send to agent/);
 });
