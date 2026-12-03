@@ -1,6 +1,6 @@
 {
   "name": "@designmode-app/cli",
-  "version": "3.2.2",
+  "version": "3.3.0",
   "private": false,
   "description": "Cloud-first agent CLI for Design Mode MCP: Cloud, Local and Self-hosted",
   "license": "MIT",

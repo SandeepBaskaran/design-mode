@@ -13,7 +13,7 @@ export function createMcpServer(
   dispatch: ToolDispatch = executeLocalTool,
   options?: CreateMcpServerOptions,
 ): McpServer {
-  const server = new McpServer({ name: 'design-mode', version: '3.2.2' });
+  const server = new McpServer({ name: 'design-mode', version: '3.3.0' });
   instrumentLocalServer(server, options?.posthog, options?.logger);
 
   server.tool(

@@ -338,6 +338,7 @@ let colorAdvancedProp: string | null = null;
 // Tokens-only dropdown (a focus-driven shortcut on hex inputs) — distinct
 // from the full HSV+tokens panel that opens on swatch click.
 let tokensDropdownProp: string | null = null;
+let inlineTokenSearch = '';
 let colorPickerSearch = '';
 // Inline contrast checker (WCAG ratio + AA/AAA badge + rating label)
 // shown above the SV gradient. Category / Level live in browser.storage.local
@@ -3165,64 +3166,78 @@ function tokenGroupForProp(prop: string): TokenGroup {
   return 'other';
 }
 
-// The badge pill rendered inside a field's input shell. Compact mode
-// (narrow numeric fields) shows the token diamond only; full mode shows
-// the shortened var name. Click opens the badge menu.
-function renderTokenBadge(prop: string, compact = true): string {
+// Inline token badge/bind pill rendered inside a field. Bound props show ◆ + var name;
+// unbound props show a subtle ◇ variable trigger when matching site tokens exist.
+// One click opens the searchable token switcher directly (Figma/Framer style).
+function renderTokenBadge(prop: string, compact = true, bindProp = prop): string {
   const tok = tokenForProp(prop);
-  if (!tok) return '';
+  if (!tok) {
+    const group = tokenGroupForProp(prop);
+    if (compact && group !== 'colour') return '';
+    if (!designTokens.some(t => t.group === group)) return '';
+    const open = tokensDropdownProp === bindProp || tokenPickerProp === bindProp;
+    return '<button type="button" class="dm-token-badge dm-token-bind' + (open ? ' dm-token-badge-open' : '') + '" data-dm-token-bind="' + escapeAttr(bindProp) + '" title="Bind token" style="opacity:' + (open ? '1' : '0.65') + ';">◇</button>';
+  }
   const short = tok.cssVar.replace(/^--(cds|mdc|md|mui|bs|p|radix)-/, '').replace(/^--/, '');
-  const open = tokenBadgeMenuProp === prop || tokenPickerProp === prop;
-  return '<button type="button" class="dm-token-badge' + (open ? ' dm-token-badge-open' : '') + '" data-dm-token-badge="' + escapeAttr(prop) + '" title="var(' + escapeAttr(tok.cssVar) + ')">' +
+  const open = tokenBadgeMenuProp === prop || tokenPickerProp === prop || tokensDropdownProp === prop || tokensDropdownProp === bindProp;
+  return '<button type="button" class="dm-token-badge' + (open ? ' dm-token-badge-open' : '') + '" data-dm-token-badge="' + escapeAttr(prop) + '" data-dm-bind-prop="' + escapeAttr(bindProp) + '" title="var(' + escapeAttr(tok.cssVar) + ') · Click to switch token">' +
     '◆' + (compact ? '' : '<span class="dm-token-badge-name">' + escapeAttr(short) + '</span>') +
     '</button>';
 }
 
-// Swap-token dropdown for non-color groups (colors reuse the site-colour
-// dropdown). Same visual pattern as renderTokensDropdown.
+function renderInlineTokenHeader(realProp: string, groupLabel: string, totalCount: number): string {
+  const tok = tokenForProp(realProp);
+  const topRow = tok
+    ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px 4px;border-bottom:1px solid var(--dm-separator);">' +
+        '<div style="min-width:0;flex:1;">' +
+          '<div style="font-size:10px;font-weight:600;color:var(--dm-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">var(' + escapeAttr(tok.cssVar) + ')</div>' +
+          (tok.scope !== ':root' ? '<div style="font-size:9px;color:var(--dm-text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">via ' + escapeAttr(tok.scope) + '</div>' : '') +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:2px;flex-shrink:0;">' +
+          '<button type="button" data-dm-token-action="edit" data-dm-token-prop="' + escapeAttr(realProp) + '" data-dm-token-var="' + escapeAttr(tok.cssVar) + '" data-dm-token-scope="' + escapeAttr(tok.scope) + '" title="Edit token value globally" style="padding:3px 5px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;display:flex;align-items:center;gap:3px;font-size:9px;font-family:inherit;">' + icon('pencil', 10) + ' Edit</button>' +
+          '<button type="button" data-dm-token-action="detach" data-dm-token-prop="' + escapeAttr(realProp) + '" data-dm-token-var="' + escapeAttr(tok.cssVar) + '" data-dm-token-scope="' + escapeAttr(tok.scope) + '" title="Detach to literal value" style="padding:3px 5px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;display:flex;align-items:center;gap:3px;font-size:9px;font-family:inherit;">' + icon('x', 10) + ' Detach</button>' +
+        '</div>' +
+      '</div>'
+    : '<div style="padding:6px 8px 4px;font-size:9px;color:var(--dm-text-dim);text-transform:uppercase;letter-spacing:0.4px;">' + escapeAttr(groupLabel) + ' (' + totalCount + ')</div>';
+  const searchBar = totalCount > 4
+    ? '<div style="padding:4px 8px 6px;border-bottom:1px solid var(--dm-separator);">' +
+        '<input type="text" data-dm-inline-token-search placeholder="Search tokens…" value="' + escapeAttr(inlineTokenSearch) + '" style="width:100%;padding:4px 7px;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:4px;color:var(--dm-text);font-size:10px;font-family:inherit;outline:none;box-sizing:border-box;"/>' +
+      '</div>'
+    : '';
+  return topRow + searchBar;
+}
+
+// Searchable token switcher for non-color groups.
 function renderTokenPicker(prop: string): string {
   const group = tokenGroupForProp(prop);
-  const tokens = designTokens.filter(t => t.group === group);
+  const allTokens = designTokens.filter(t => t.group === group);
+  const q = inlineTokenSearch.trim().toLowerCase();
+  const tokens = q
+    ? allTokens.filter(t => t.cssVar.toLowerCase().includes(q) || (t.resolvedValue || t.value).toLowerCase().includes(q))
+    : allTokens;
   const current = tokenForProp(prop)?.cssVar;
   const rows = tokens.length > 0
     ? tokens.map(t => {
         const display = (t.resolvedValue || t.value).trim();
         const isCurrent = t.cssVar === current;
-        // Name over value, each on its own line so a long token name and a
-        // long value (e.g. calc(…)) both stay readable; full text on hover.
-        return '<button data-dm-pick-token="' + escapeAttr('var(' + t.cssVar + ')') + '" data-dm-pick-prop="' + escapeAttr(prop) + '" title="' + escapeAttr(t.cssVar + ' = ' + display) + '" style="width:100%;display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:6px 10px;background:' + (isCurrent ? 'var(--dm-accent-bg)' : 'transparent') + ';border:none;cursor:pointer;text-align:left;font-family:inherit;color:var(--dm-text);">' +
-          '<span style="max-width:100%;font-size:10px;font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(t.cssVar) + '</span>' +
-          '<span style="max-width:100%;font-size:9px;color:var(--dm-text-dim);font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(display) + '</span>' +
+        return '<button data-dm-pick-token="' + escapeAttr('var(' + t.cssVar + ')') + '" data-dm-pick-prop="' + escapeAttr(prop) + '" title="' + escapeAttr(t.cssVar + ' = ' + display) + '" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:' + (isCurrent ? 'var(--dm-accent-bg)' : 'transparent') + ';border:none;cursor:pointer;text-align:left;font-family:inherit;color:var(--dm-text);">' +
+          '<span style="min-width:0;display:flex;flex-direction:column;gap:2px;">' +
+            '<span style="max-width:100%;font-size:10px;font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(t.cssVar) + '</span>' +
+            '<span style="max-width:100%;font-size:9px;color:var(--dm-text-dim);font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(display) + '</span>' +
+          '</span>' +
+          (isCurrent ? '<span style="color:var(--dm-accent);display:flex;flex-shrink:0;">' + icon('check', 10) + '</span>' : '') +
           '</button>';
       }).join('')
-    : '<div style="padding:12px;font-size:10px;color:var(--dm-text-dim);text-align:center;">No ' + group + ' tokens on this page.</div>';
-  return '<div data-dm-token-picker="' + escapeAttr(prop) + '" data-dm-token-popover="stretch" style="position:fixed;z-index:60;visibility:hidden;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:6px;max-height:240px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,0.18);padding:4px 0;">' +
-    '<div style="padding:6px 8px 4px;font-size:9px;color:var(--dm-text-dim);text-transform:uppercase;letter-spacing:0.4px;">Site tokens (' + tokens.length + ')</div>' + rows +
+    : '<div style="padding:12px;font-size:10px;color:var(--dm-text-dim);text-align:center;">' + (q ? 'No matching tokens' : 'No ' + group + ' tokens on this page.') + '</div>';
+  return '<div data-dm-token-picker="' + escapeAttr(prop) + '" data-dm-token-popover="stretch" style="position:fixed;z-index:60;visibility:hidden;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:6px;max-height:260px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,0.22);padding:0 0 4px;">' +
+    renderInlineTokenHeader(prop, 'Site tokens', allTokens.length) + rows +
     '</div>';
 }
 
-// Badge menu + swap picker, absolutely positioned inside the field.
-// Rendered by every field that renders a badge.
+// Inline token picker overlay for non-color fields when activated directly via ◆ / ◇.
 function renderTokenOverlays(prop: string): string {
-  const tok = tokenForProp(prop);
-  if (!tok) return '';
   if (tokenPickerProp === prop) return renderTokenPicker(prop);
-  if (tokenBadgeMenuProp !== prop) return '';
-  const item = (action: string, label: string) =>
-    '<button data-dm-token-action="' + action + '" data-dm-token-prop="' + escapeAttr(prop) + '" data-dm-token-var="' + escapeAttr(tok.cssVar) + '" data-dm-token-scope="' + escapeAttr(tok.scope) + '" style="width:100%;display:block;padding:6px 10px;background:transparent;border:none;cursor:pointer;text-align:left;font-family:inherit;font-size:11px;color:var(--dm-text);">' + label + '</button>';
-  // The scope line matters: it's where an edit to this token has to land
-  // for this element to change.
-  const scopeLine = tok.scope !== ':root'
-    ? '<div style="padding:0 10px 6px;font-size:9px;color:var(--dm-text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">via <span style="font-family:inherit;">' + escapeAttr(tok.scope) + '</span></div>'
-    : '';
-  return '<div data-dm-token-menu="' + escapeAttr(prop) + '" data-dm-token-popover="right" style="position:fixed;z-index:60;visibility:hidden;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,0.18);padding:4px 0;min-width:180px;">' +
-    '<div style="padding:5px 10px 3px;font-size:9px;color:var(--dm-text-dim);font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">var(' + escapeAttr(tok.cssVar) + ')</div>' +
-    scopeLine +
-    '<div style="border-bottom:1px solid var(--dm-separator);margin-bottom:3px;"></div>' +
-    item('swap', 'Swap token…') +
-    item('edit', 'Edit token globally') +
-    item('detach', 'Detach from token') +
-    '</div>';
+  return '';
 }
 
 // Multi-var shadow chip (Effects section). A compound shadow composed from
@@ -3859,23 +3874,34 @@ function renderColorPanel(prop: string, value: string, compact = false): string 
 // hex input — clicking into the input pops up just the site-colour list
 // (not the full HSV picker), so users can apply a token without opening
 // the full panel.
-function renderTokensDropdown(prop: string, value: string): string {
+function renderTokensDropdown(prop: string, value: string, realProp = prop): string {
   const hex = rgbToHex(value);
-  const colorTokens = designTokens.filter(t => t.group === 'colour');
-  if (colorTokens.length === 0) return '';
-  return '<div data-dm-tokens-dropdown="' + prop + '" data-dm-token-popover="stretch" style="position:fixed;z-index:60;visibility:hidden;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:6px;max-height:240px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,0.18);padding:4px 0;">' +
-    '<div style="padding:6px 8px 4px;font-size:9px;color:var(--dm-text-dim);text-transform:uppercase;letter-spacing:0.4px;">Site colours (' + colorTokens.length + ')</div>' +
-    colorTokens.map(t => {
-      const tokenVal = (t.resolvedValue || t.value).trim();
-      const tokenHex = rgbToHex(tokenVal);
-      const isCurrent = tokenVal === value || tokenHex === hex || ('var(' + t.cssVar + ')') === value;
-      const tokenDisplay = formatTokenForDisplay(tokenVal);
-      return '<button data-dm-pick-color="' + escapeAttr('var(' + t.cssVar + ')') + '" data-dm-pick-prop="' + escapeAttr(prop) + '" title="' + escapeAttr(t.cssVar + ' = ' + tokenDisplay) + '" style="width:100%;display:flex;align-items:center;gap:8px;padding:5px 8px;background:' + (isCurrent ? 'var(--dm-accent-bg)' : 'transparent') + ';border:none;cursor:pointer;text-align:left;font-family:inherit;color:var(--dm-text);">' +
-        '<span style="width:14px;height:14px;border-radius:3px;background:' + escapeAttr(tokenVal) + ';border:1px solid var(--dm-separator);flex-shrink:0;"></span>' +
-        '<span style="flex:1;min-width:0;font-size:10px;font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(t.cssVar) + '</span>' +
-        '<span style="font-size:9px;color:var(--dm-text-dim);font-family:inherit;flex-shrink:0;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(tokenDisplay) + '</span>' +
-        '</button>';
-    }).join('') +
+  const allColorTokens = designTokens.filter(t => t.group === 'colour');
+  if (allColorTokens.length === 0) return '';
+  const q = inlineTokenSearch.trim().toLowerCase();
+  const colorTokens = q
+    ? allColorTokens.filter(t => t.cssVar.toLowerCase().includes(q) || (t.resolvedValue || t.value).toLowerCase().includes(q))
+    : allColorTokens;
+  const boundVar = tokenForProp(realProp)?.cssVar;
+  const rows = colorTokens.length > 0
+    ? colorTokens.map(t => {
+        const tokenVal = (t.resolvedValue || t.value).trim();
+        const tokenHex = rgbToHex(tokenVal);
+        const isCurrent = boundVar
+          ? t.cssVar === boundVar
+          : (tokenVal === value || tokenHex === hex || ('var(' + t.cssVar + ')') === value);
+        const tokenDisplay = formatTokenForDisplay(tokenVal);
+        return '<button data-dm-pick-color="' + escapeAttr('var(' + t.cssVar + ')') + '" data-dm-pick-prop="' + escapeAttr(prop) + '" title="' + escapeAttr(t.cssVar + ' = ' + tokenDisplay) + '" style="width:100%;display:flex;align-items:center;gap:8px;padding:5px 8px;background:' + (isCurrent ? 'var(--dm-accent-bg)' : 'transparent') + ';border:none;cursor:pointer;text-align:left;font-family:inherit;color:var(--dm-text);">' +
+          '<span style="width:14px;height:14px;border-radius:3px;background:' + escapeAttr(tokenVal) + ';border:1px solid var(--dm-separator);flex-shrink:0;"></span>' +
+          '<span style="flex:1;min-width:0;font-size:10px;font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(t.cssVar) + '</span>' +
+          '<span style="font-size:9px;color:var(--dm-text-dim);font-family:inherit;flex-shrink:0;max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(tokenDisplay) + '</span>' +
+          (isCurrent ? '<span style="color:var(--dm-accent);display:flex;flex-shrink:0;">' + icon('check', 10) + '</span>' : '') +
+          '</button>';
+      }).join('')
+    : '<div style="padding:12px;font-size:10px;color:var(--dm-text-dim);text-align:center;">No matching color tokens</div>';
+  return '<div data-dm-tokens-dropdown="' + escapeAttr(prop) + '" data-dm-token-popover="stretch" style="position:fixed;z-index:60;visibility:hidden;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:6px;max-height:260px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,0.22);padding:0 0 4px;">' +
+    renderInlineTokenHeader(realProp, 'Site colours', allColorTokens.length) +
+    rows +
     '</div>';
 }
 
@@ -3893,10 +3919,8 @@ function colorInp(label: string, prop: string, value: string, omitPanel = false,
   const panel = (isOpen && !omitPanel) ? renderColorPanel(prop, value) : '';
   // Tokens-only dropdown — opens when the hex input is focused. Doesn't
   // render when the full color panel is already open (avoid stacking).
-  const tokensPanel = (tokensOpen && !isOpen && !omitPanel) ? renderTokensDropdown(prop, value) : '';
-  // Badge "Swap token…" dropdown — keyed to the real prop, so it survives
-  // even when the input itself writes through a virtual prop.
-  const badgeTokensPanel = badgeTokensOpen ? renderTokensDropdown(bp, value) : '';
+  const tokensPanel = (tokensOpen && !isOpen && !omitPanel) ? renderTokensDropdown(prop, value, bp) : '';
+  const badgeTokensPanel = badgeTokensOpen ? renderTokensDropdown(prop, value, bp) : '';
   return '<div style="display:flex;flex-direction:column;gap:3px;min-width:0;position:relative;">' +
     (label ? '<label class="dm-field-label">' + label + '</label>' : '') +
     '<div style="display:flex;align-items:center;gap:4px;min-width:0;position:relative;">' +
@@ -4921,8 +4945,11 @@ function renderFillSolidRow(layer: FillLayer, idx: number, badgeProp?: string): 
   // from a token the diamond surfaces the token name / swap menu. The badge
   // writes through the real `backgroundColor` prop (not the row's virtual
   // `__fill_color__N`), so swap / edit / detach behave like every other field.
-  const badge = badgeProp ? renderTokenBadge(badgeProp, false) : '';
-  const badgeTokensPanel = (badgeProp && tokensDropdownProp === badgeProp) ? renderTokensDropdown(badgeProp, color) : '';
+  const badge = badgeProp
+    ? renderTokenBadge(badgeProp, false, swatchProp)
+    : renderTokenBadge(swatchProp, true, swatchProp);
+  const fillTokensOpen = tokensDropdownProp === swatchProp || (badgeProp && tokensDropdownProp === badgeProp);
+  const badgeTokensPanel = fillTokensOpen ? renderTokensDropdown(swatchProp, color, badgeProp || swatchProp) : '';
   const badgeOverlay = badgeProp ? renderTokenOverlays(badgeProp) : '';
   const row =
     '<div class="dm-fill-row-solid">' +
@@ -8756,9 +8783,15 @@ function renderDesignTab(): string {
     const eyeBtn = '<button class="dm-fill-action dm-fill-action-hover" data-dm-stroke-toggle="' + idx + '" title="' + (visible ? 'Hide stroke' : 'Show stroke') + '" data-active="' + (visible ? 'true' : 'false') + '">' + icon(visible ? 'eye' : 'eyeOff', 12) + '</button>';
     const trashBtn = '<button class="dm-fill-action dm-fill-action-hover" data-dm-stroke-remove="' + idx + '" title="Remove stroke" style="color:var(--dm-danger);">' + icon('trash', 12) + '</button>';
     const grip = '<span class="dm-section-action" data-dm-stroke-drag="' + idx + '" title="Drag to reorder" style="cursor:grab;flex-shrink:0;">' + icon('gripVertical', 12) + '</span>';
-    const row = '<div class="dm-fill-row-solid">' + grip + swatchBtn + codeInput + weightCell + eyeBtn + trashBtn + '</div>';
+    const strokeRealProp = idx === 0 && strokePos === 'center' ? 'outlineColor' : colorProp;
+    const strokeBadge = renderTokenBadge(strokeRealProp, false, colorProp);
+    const strokeTokensPanel = (tokensDropdownProp === colorProp || (strokeRealProp !== colorProp && tokensDropdownProp === strokeRealProp))
+      ? renderTokensDropdown(colorProp, layer.color, strokeRealProp)
+      : '';
+    const strokeOverlay = renderTokenOverlays(strokeRealProp);
+    const row = '<div class="dm-fill-row-solid">' + grip + swatchBtn + codeInput + strokeBadge + weightCell + eyeBtn + trashBtn + '</div>';
     const colorPanel = swatchOpen ? renderColorPanel(colorProp, layer.color) : '';
-    return '<div data-dm-stroke-row="' + idx + '" draggable="true" style="margin-bottom:6px;">' + row + colorPanel + '</div>';
+    return '<div data-dm-stroke-row="' + idx + '" draggable="true" style="position:relative;margin-bottom:6px;">' + row + strokeTokensPanel + strokeOverlay + colorPanel + '</div>';
   };
   const strokeRowsHtml = strokeLayers.map(renderStrokeLayerRow).join('');
 
@@ -11871,20 +11904,19 @@ function setupDelegation() {
       const cssVar = tokenActionBtn.dataset.dmTokenVar!;
       const tokenScope = tokenActionBtn.dataset.dmTokenScope || ':root';
       tokenBadgeMenuProp = null;
+      tokensDropdownProp = null;
+      tokenPickerProp = null;
+      inlineTokenSearch = '';
       if (action === 'swap') {
         if (tokenGroupForProp(prop) === 'colour') tokensDropdownProp = prop;
         else tokenPickerProp = prop;
       } else if (action === 'edit') {
-        tokenPickerProp = null;
         tokensOpen = true;
         settingsOpen = false;
         helpOpen = false;
         mcpOpen = false;
         tokensTab = 'declared';
         tokensFocusVar = cssVar;
-        // Pin the panel to the scope this element resolves the token
-        // through — the same token exists on every theme, and editing any
-        // other scope's copy would leave this element unchanged.
         tokenScopeFilter = tokenScope;
         tokenSearch = cssVar;
         tokenFilter = 'all';
@@ -11894,9 +11926,6 @@ function setupDelegation() {
         designSystem = null;
         runInspectorAction(refreshDesignSystem(undefined, operation).then(() => scrollFocusedTokenIntoView()));
       } else if (action === 'detach') {
-        // computedStyles only carries longhands, so the uniform shorthand
-        // fields (padding / margin / border-radius) rebuild their value from
-        // the constituent longhands.
         const cs = info?.computedStyles;
         const uni = UNIFORM_SHORTHANDS[prop];
         const resolved = uni
@@ -11908,14 +11937,29 @@ function setupDelegation() {
       return;
     }
 
-    // Token badge — toggles its menu
+    // Bind button (unbound property ◇) or Token badge (bound ◆) — 1-click searchable switcher.
+    const tokenBindBtn = target.closest<HTMLElement>('[data-dm-token-bind]');
     const tokenBadgeBtn = target.closest<HTMLElement>('[data-dm-token-badge]');
-    if (tokenBadgeBtn) {
-      const prop = tokenBadgeBtn.dataset.dmTokenBadge!;
-      const wasOpen = tokenBadgeMenuProp === prop || tokenPickerProp === prop;
-      tokenBadgeMenuProp = wasOpen ? null : prop;
+    if (tokenBindBtn || tokenBadgeBtn) {
+      const prop = tokenBindBtn ? tokenBindBtn.dataset.dmTokenBind! : tokenBadgeBtn!.dataset.dmTokenBadge!;
+      const bindTarget = tokenBindBtn ? prop : (tokenBadgeBtn!.dataset.dmBindProp || prop);
+      const isColor = tokenGroupForProp(prop) === 'colour';
+      const wasOpen = isColor ? tokensDropdownProp === bindTarget : tokenPickerProp === prop;
+      tokenBadgeMenuProp = null;
+      tokensDropdownProp = null;
       tokenPickerProp = null;
+      inlineTokenSearch = '';
+      if (!wasOpen) {
+        if (isColor) tokensDropdownProp = bindTarget;
+        else tokenPickerProp = prop;
+      }
       render();
+      if (!wasOpen) {
+        setTimeout(() => {
+          const inp = root.querySelector<HTMLInputElement>('[data-dm-inline-token-search]');
+          if (inp) inp.focus();
+        }, 0);
+      }
       return;
     }
 
@@ -12020,11 +12064,13 @@ function setupDelegation() {
       render();
     }
 
-    // Click outside the token badge menu / swap picker closes them
-    if ((tokenBadgeMenuProp || tokenPickerProp) &&
-      !target.closest('[data-dm-token-menu]') && !target.closest('[data-dm-token-picker]') && !target.closest('[data-dm-token-badge]')) {
+    // Click outside any token popover / dropdown closes it
+    if ((tokenBadgeMenuProp || tokenPickerProp || tokensDropdownProp) &&
+      !target.closest('[data-dm-token-popover]') && !target.closest('[data-dm-token-badge]') && !target.closest('[data-dm-token-bind]') && !target.closest('[data-dm-tokens-trigger]')) {
       tokenBadgeMenuProp = null;
       tokenPickerProp = null;
+      tokensDropdownProp = null;
+      inlineTokenSearch = '';
       render();
     }
     // Click outside the multi-var shadow chip menu closes it.
@@ -14015,13 +14061,13 @@ function setupDelegation() {
   root.addEventListener('focusout', (e) => {
     const inp = (e.target as HTMLElement).closest<HTMLInputElement>('[data-dm-tokens-trigger]');
     if (!inp || tokensDropdownProp !== inp.dataset.dmTokensTrigger) return;
-    // Wait briefly so a click on a token (which fires after blur) can
-    // apply the value before we tear the dropdown down.
+    // Wait briefly so a click on a token or search field registers before tearing down.
     setTimeout(() => {
       const active = document.activeElement as HTMLElement | null;
-      if (active && active.closest('[data-dm-tokens-dropdown]')) return; // moved into dropdown
+      if (active && (active.closest('[data-dm-token-popover]') || active.closest('[data-dm-token-badge]') || active.closest('[data-dm-token-bind]'))) return;
       if (tokensDropdownProp === inp.dataset.dmTokensTrigger) {
         tokensDropdownProp = null;
+        inlineTokenSearch = '';
         render();
       }
     }, 200);
@@ -14185,6 +14231,22 @@ function setupDelegation() {
     if (changesSearchInput) {
       changesSearch = changesSearchInput.value;
       render();
+      return;
+    }
+
+    // Inline token switcher search — filter without losing cursor focus.
+    const inlineTokenSearchInp = target.closest<HTMLInputElement>('[data-dm-inline-token-search]');
+    if (inlineTokenSearchInp) {
+      const pos = inlineTokenSearchInp.selectionStart;
+      inlineTokenSearch = inlineTokenSearchInp.value;
+      render();
+      setTimeout(() => {
+        const inp = root.querySelector<HTMLInputElement>('[data-dm-inline-token-search]');
+        if (inp) {
+          if (document.activeElement !== inp) inp.focus();
+          if (pos != null) inp.setSelectionRange(pos, pos);
+        }
+      }, 0);
       return;
     }
 
@@ -15066,6 +15128,15 @@ document.addEventListener('keydown', (e) => {
   if (shortcutsOpen && e.key === 'Escape') {
     e.preventDefault();
     shortcutsOpen = false;
+    render();
+    return;
+  }
+  if (e.key === 'Escape' && (tokensDropdownProp || tokenPickerProp || tokenBadgeMenuProp)) {
+    e.preventDefault();
+    tokensDropdownProp = null;
+    tokenPickerProp = null;
+    tokenBadgeMenuProp = null;
+    inlineTokenSearch = '';
     render();
     return;
   }

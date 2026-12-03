@@ -66,7 +66,7 @@ function classifyCloudErrorType(result: { content?: unknown[] } | null | undefin
 const TOOL_TIMEOUT_MS = 12_000;
 const PROTOCOL_VERSION = '2024-11-05';
 // Keep in sync with APP_VERSION in packages/shared/src/constants.ts.
-const SERVER_VERSION = '3.2.2';
+const SERVER_VERSION = '3.3.0';
 
 interface ToolDef {
   name: string;
