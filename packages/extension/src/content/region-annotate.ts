@@ -22,6 +22,7 @@ let overlay: HTMLDivElement | null = null;
 let rectEl: HTMLDivElement | null = null;
 let pendingBox: HTMLDivElement | null = null;
 let onComplete: ((region: Region | null) => void) | null = null;
+let removeKeyListener: (() => void) | null = null;
 
 export function isRegionDrawActive(): boolean { return active; }
 
@@ -122,16 +123,24 @@ export function startRegionDraw(complete: (region: Region | null) => void) {
   };
 
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') { e.preventDefault(); finish(null); }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      finish(null);
+    }
   };
 
   overlay.addEventListener('pointerdown', onDown);
   overlay.addEventListener('pointermove', onMove);
   overlay.addEventListener('pointerup', onUp);
   window.addEventListener('keydown', onKey, true);
+  removeKeyListener = () => {
+    window.removeEventListener('keydown', onKey, true);
+    removeKeyListener = null;
+  };
 
   function finish(region: Region | null) {
-    window.removeEventListener('keydown', onKey, true);
     teardown();
     // Leave a persistent box on the page while the user composes — it stays
     // until the comment is added (clearPendingRegionBox) or cancelled.
@@ -149,6 +158,7 @@ export function cancelRegionDraw() {
 }
 
 function teardown() {
+  removeKeyListener?.();
   if (rectEl) { rectEl.remove(); rectEl = null; }
   if (overlay) { overlay.remove(); overlay = null; }
 }

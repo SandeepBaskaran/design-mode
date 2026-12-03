@@ -70,23 +70,23 @@ export const docs: DocPage[] = [
       "keyboard reference",
     ],
     intro:
-      "Design Mode has 12 shortcuts that work directly on the page while the side panel is open, plus two browser-level commands for opening the panel and taking a screenshot — 14 in total.",
+      "Design Mode has 14 keyboard shortcuts covering the inspector, comments, tabs, undo/redo, screenshots, CSS export, and toggling the editor — working both on the inspected page and while the side panel is focused.",
     sections: [
       {
-        heading: "In-page shortcuts",
-        body: "These fire on the page itself while the side panel is open: Alt+I toggles Inspect, Alt+C drops a comment pin, Alt+R starts a region comment (drag a rectangle), Alt+P pauses/resumes all motion on the page, and Alt+X copies the exported CSS to your clipboard.",
+        heading: "In-editor shortcuts",
+        body: "These work both on the page and inside the side panel (as long as you are not typing in an input): Alt+I (Option+I on Mac) toggles Inspect, Alt+C drops a comment pin, Alt+R starts region annotate (drag or click to drop a box, Esc cancels), Alt+P pauses/resumes motion, Alt+Shift+S captures a screenshot, and Alt+X copies exported CSS.",
       },
       {
         heading: "Tabs & selection",
-        body: "Alt+1 / Alt+2 / Alt+3 jump to the Layers / Design / Changes tab. Escape deselects back to hover mode. Delete removes the selected element.",
+        body: "Alt+1 / Alt+2 / Alt+3 switch between Layers / Design / Changes. Escape cancels region draw or deselects back to hover mode. Delete (or Backspace on Mac) removes the selected element.",
       },
       {
         heading: "Undo & redo",
-        body: "Cmd/Ctrl + Z undoes the last style, text, or DOM change. Cmd/Ctrl + Shift + Z redoes it. Every change in the Changes tab is reversible individually too.",
+        body: "Cmd/Ctrl + Z undoes the last style, text, or DOM change. Cmd/Ctrl + Shift + Z (or Ctrl + Y) redoes it. Every change in the Changes tab is reversible individually too.",
       },
       {
-        heading: "Browser-level commands",
-        body: "Alt+D opens Design Mode on Chrome and Firefox (on Safari, open Web Inspector with Option–Command–I); Alt+Shift+S takes a screenshot using the same target and destination as the camera button. Option+S is left free so a Mac can type accented letters. They are browser commands rather than page handlers, so both can be rebound at chrome://extensions/shortcuts on Chrome or about:addons › Manage Extension Shortcuts on Firefox. Browsers treat the supplied keys as suggestions and may leave either command unassigned after an update or conflict. The 12 in-page shortcuts above cannot be remapped from Settings — that list is read-only.",
+        heading: "Opening & toggling Design Mode",
+        body: "Alt+D opens or toggles Design Mode on Chrome and Firefox (on Safari, open Web Inspector with Option–Command–I). Because browsers treat Alt+D as a suggested extension command key and may leave it unassigned on conflicts or unpacked installs, the Keyboard shortcuts popover lets you open chrome://extensions/shortcuts (or about:addons on Firefox) directly if Alt+D is unbound.",
       },
     ],
     related: ["changes-tab", "mcp-setup"],

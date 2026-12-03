@@ -204,6 +204,19 @@ let sendSetupResolved = false;
 // single selection. Resets whenever the selected element changes.
 let matchingLayersChecked = false;
 let shortcutsOpen = false;
+let browserCommandsLoaded = false;
+const browserCommandsMap: Record<string, string> = {};
+let lastShortcutScreenshotAt = 0;
+function requestScreenshotDebounced() {
+  const now = Date.now();
+  if (now - lastShortcutScreenshotAt < 800) return;
+  lastShortcutScreenshotAt = now;
+  void runInspectorAction(takeScreenshot());
+}
+function closePanelFromShortcut() {
+  if (IS_SAFARI) { void runInspectorAction(send({ type: 'SP_DEACTIVATE' })); return; }
+  try { window.close(); } catch {}
+}
 let contributeOpen = false;
 let fileAccessBlocked = false;
 let pageUnavailable = false;
@@ -990,7 +1003,11 @@ port.onMessage.addListener((msg) => {
     return;
   }
   if (msg.type === 'REQUEST_SCREENSHOT') {
-    void runInspectorAction(takeScreenshot());
+    requestScreenshotDebounced();
+    return;
+  }
+  if (msg.type === 'CLOSE_PANEL') {
+    closePanelFromShortcut();
     return;
   }
   if (msg.type === 'PAGE_NAVIGATING') {
@@ -2253,8 +2270,8 @@ function cancelComment() {
   if ((commentMode && !editingCommentId) || awaitingRegionDraw) {
     trackFeature({ feature: 'annotate', kind: regionCommentPending || awaitingRegionDraw ? 'region' : 'element', outcome: 'cancelled' });
   }
-  // If we're composing for a freshly-drawn region, drop it on the content side.
-  if (regionCommentPending) { void runInspectorAction(send({ type: 'SP_CANCEL_REGION_COMMENT' })); }
+  // If a region draw or freshly-drawn region box is active, drop it on the content side.
+  if (awaitingRegionDraw || regionCommentPending) { void runInspectorAction(send({ type: 'SP_CANCEL_REGION_COMMENT' })); }
   commentMode = false; commentText = ''; editingCommentId = null; viewingCommentId = null;
   commentDirty = false; regionCommentPending = false; awaitingRegionDraw = false; render();
 }
@@ -2689,6 +2706,12 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg.type === 'AGENT_PRESENCE_UPDATE') {
     // Presence may arrive after INIT_STATE observed a still-opening transport.
     void runInspectorAction(refreshMcpStatus());
+  }
+  if (msg.type === 'REQUEST_SCREENSHOT') {
+    requestScreenshotDebounced();
+  }
+  if (msg.type === 'CLOSE_PANEL') {
+    closePanelFromShortcut();
   }
 });
 
@@ -10026,13 +10049,19 @@ function renderShortcutsPopover(): string {
       fixed.map(row).join('') +
       '</div>'
     : '';
+  const openShortcutNotice = !IS_SAFARI && browserCommandsLoaded && !browserCommandsMap['toggle-design-mode']
+    ? '<div style="margin-bottom:12px;padding:8px 10px;border-radius:6px;background:var(--dm-bg-secondary);border:1px solid var(--dm-separator-strong);display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+      '<span style="font-size:10px;line-height:1.4;color:var(--dm-text-secondary);">Your browser did not bind <b>Alt+D</b> to open the panel while closed.</span>' +
+      '<button type="button" data-dm-action="open-browser-shortcuts" style="padding:4px 8px;border-radius:5px;border:1px solid var(--dm-accent-border);background:var(--dm-accent-bg);color:var(--dm-accent);font-size:10px;font-weight:600;cursor:pointer;white-space:nowrap;">Assign shortcut</button>' +
+      '</div>'
+    : '';
   return '<div data-dm-action="close-shortcuts" style="position:fixed;inset:0;z-index:50;background:rgba(0,0,0,0.4);display:flex;align-items:center;justify-content:center;padding:16px;">' +
     '<div data-dm-action="noop" data-dm-shortcuts-card style="background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:10px;box-shadow:0 8px 32px rgba(0,0,0,0.4);width:100%;max-width:425px;max-height:80vh;display:flex;flex-direction:column;overflow:hidden;">' +
     '<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--dm-separator);flex-shrink:0;">' +
     '<span style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--dm-text);">' + icon('keyboard', 13) + ' Keyboard shortcuts</span>' +
     '<button data-dm-action="close-shortcuts" aria-label="Close" style="background:none;border:none;color:var(--dm-text-muted);cursor:pointer;display:flex;padding:2px;">' + icon('x', 14) + '</button>' +
     '</div>' +
-    '<div style="padding:12px 14px;overflow-y:auto;">' + groups + fixedGroup + '</div>' +
+    '<div style="padding:12px 14px;overflow-y:auto;">' + openShortcutNotice + groups + fixedGroup + '</div>' +
     '</div></div>';
 }
 
@@ -10878,7 +10907,23 @@ function setupDelegation() {
           }).catch((error: Error) => showCaptureToast('error', 'Could not dock the panel: ' + error.message + '. The pinned window is still open.')));
           break;
         }
-        case 'show-shortcuts': if (helpOpen) trackFeature({ feature: 'help', outcome: 'attempt', target: 'shortcuts' }); shortcutsOpen = true; render(); break;
+        case 'show-shortcuts':
+          if (helpOpen) trackFeature({ feature: 'help', outcome: 'attempt', target: 'shortcuts' });
+          shortcutsOpen = true;
+          if (!IS_SAFARI && !browserCommandsLoaded) {
+            browser.runtime.sendMessage({ type: 'SP_GET_BROWSER_COMMANDS' }).then((res: any) => {
+              browserCommandsLoaded = true;
+              if (Array.isArray(res?.commands)) {
+                for (const c of res.commands) if (c?.name) browserCommandsMap[c.name] = String(c.shortcut || '');
+              }
+              if (shortcutsOpen) render();
+            }).catch(() => {});
+          }
+          render();
+          break;
+        case 'open-browser-shortcuts':
+          browser.runtime.sendMessage({ type: 'SP_OPEN_SHORTCUTS_SETTINGS' }).catch(() => {});
+          break;
         case 'close-shortcuts': shortcutsOpen = false; render(); break;
         case 'noop': break;
         // Cloud-mode auth flow. Register mints a fresh device token via
@@ -14901,6 +14946,11 @@ document.addEventListener('keydown', (e) => {
     render();
     return;
   }
+  if (e.key === 'Escape' && (commentMode || awaitingRegionDraw || regionCommentPending)) {
+    e.preventDefault();
+    cancelComment();
+    return;
+  }
   const tag = (e.target as HTMLElement)?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
@@ -14912,7 +14962,6 @@ document.addEventListener('keydown', (e) => {
   // dots and drop back to hover — the page never receives this keydown when
   // the panel has focus, so without the message the orange select box lingers.
   if (e.key === 'Escape') {
-    if (commentMode) { cancelComment(); return; }
     if (info) { info = null; hoverInfo = null; runInspectorAction(send({ type: 'SP_DESELECT' })); render(); return; }
   }
 
@@ -14951,12 +15000,32 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ── Init ── */
-for (const action of ['toggle-inspect', 'add-annotation', 'region-comment', 'freeze-animations', 'tab-layers', 'tab-design', 'tab-changes']) {
-  registerShortcut(action, () => {
-    if (action === 'toggle-inspect' && commentMode) return;
-    void runInspectorAction(send({ type: 'SP_TRIGGER_SHORTCUT', action }));
-  });
-}
+registerShortcut('tab-layers', () => { tab = 'layers'; render(); });
+registerShortcut('tab-design', () => { tab = 'design'; render(); });
+registerShortcut('tab-changes', () => { tab = 'changes'; render(); });
+registerShortcut('toggle-inspect', () => {
+  if (commentMode) return;
+  void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: !inspecting }).then(res => {
+    if (typeof res?.inspecting === 'boolean') { inspecting = res.inspecting; render(); }
+  }));
+});
+registerShortcut('add-annotation', () => {
+  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  startComment();
+});
+registerShortcut('region-comment', () => { startRegionComment(); });
+registerShortcut('freeze-animations', () => {
+  void runInspectorAction(send({ type: 'SP_TOGGLE_FREEZE' }).then(res => {
+    if (typeof res?.frozen === 'boolean') animationsFrozen = res.frozen;
+    render();
+  }));
+});
+registerShortcut('delete-element', () => {
+  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  void runInspectorAction(domAction('delete'));
+});
+registerShortcut('screenshot', () => { requestScreenshotDebounced(); });
+registerShortcut('toggle-design-mode', () => { closePanelFromShortcut(); });
 // dm_changes_export: the CSS export shortcut. Reported once, with the clipboard
 // result (the copy is the handoff), whether it was pressed in the panel or on the page.
 function trackCssExport(ok: boolean, error_code: 'clipboard_denied' | 'unavailable' = 'clipboard_denied') {

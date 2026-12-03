@@ -30,9 +30,10 @@ const escapeSc: ShortcutBinding = { key: 'Escape', modifiers: [] };
 const deleteSc: ShortcutBinding = { key: 'Delete', modifiers: [] };
 
 describe('macOS Option glyphs and dead keys', () => {
-  it('matches Alt+I when Option rewrites e.key to a dead-key glyph', () => {
+  it('matches Alt+I when Option rewrites e.key to a dead-key glyph or keyCode 229', () => {
     assert.equal(matchShortcut(evt({ key: 'ˆ', code: 'KeyI', altKey: true }), altI), true);
     assert.equal(matchShortcut(evt({ key: 'Dead', code: 'KeyI', altKey: true }), altI), true);
+    assert.equal(matchShortcut(evt({ key: 'Dead', code: 'KeyI', altKey: true, keyCode: 229 }), altI), true);
   });
 
   it('matches the rest of the default Alt letter bindings on US Mac glyphs', () => {
@@ -83,9 +84,11 @@ describe('modifiers', () => {
     assert.equal(matchShortcut(evt({ key: 'i', code: 'KeyI', altKey: true, shiftKey: true }), altI), false);
   });
 
-  it('keeps Escape and Delete on e.key', () => {
+  it('keeps Escape and Delete on e.key and accepts Mac Backspace for Delete', () => {
     assert.equal(matchShortcut(evt({ key: 'Escape', code: 'Escape' }), escapeSc), true);
     assert.equal(matchShortcut(evt({ key: 'Delete', code: 'Delete' }), deleteSc), true);
+    assert.equal(matchShortcut(evt({ key: 'Backspace', code: 'Backspace' }), deleteSc), true);
+    assert.equal(matchShortcut(evt({ key: 'Backspace', code: 'Backspace', altKey: true }), deleteSc), false);
     assert.equal(needsPhysicalFallback(evt({ key: 'Escape', code: 'Escape' })), false);
   });
 });

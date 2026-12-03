@@ -285,6 +285,13 @@ browser.commands.onCommand.addListener((command, tab) => {
     handleActionOrCommand(tab);
     return;
   }
+  const openTabId = tab?.id != null && panelsForTab(tab.id) > 0 ? tab.id : null;
+  if (openTabId != null) {
+    for (const [port, boundTabId] of panelPorts) {
+      if (boundTabId === openTabId) { try { port.postMessage({ type: 'CLOSE_PANEL' }); } catch {} }
+    }
+    return;
+  }
   if (!launchSurfaceReady) {
     restoreLaunchSurfaceFromGesture(tab);
     return;
@@ -605,6 +612,25 @@ function dispatchPanelMessage(msg: any, sender: chrome.runtime.MessageSender, se
   }
   if (msg.type === 'SP_TRIGGER_SHORTCUT') {
     forwardToPinnedTab({ type: 'TRIGGER_SHORTCUT', action: msg.action }, sendResponse);
+    return true;
+  }
+  if (msg.type === 'SP_GET_BROWSER_COMMANDS') {
+    if (IS_SAFARI || !browser.commands?.getAll) {
+      sendResponse({ commands: [] });
+      return false;
+    }
+    browser.commands.getAll().then(
+      (commands) => sendResponse({ commands: commands.map(c => ({ name: c.name, shortcut: c.shortcut || '' })) }),
+      () => sendResponse({ commands: [] }),
+    );
+    return true;
+  }
+  if (msg.type === 'SP_OPEN_SHORTCUTS_SETTINGS') {
+    if (IS_SAFARI) { sendResponse({ ok: false }); return false; }
+    browser.tabs.create({ url: IS_FIREFOX ? 'about:addons' : 'chrome://extensions/shortcuts' }).then(
+      () => sendResponse({ ok: true }),
+      () => sendResponse({ ok: false }),
+    );
     return true;
   }
   if (msg.type === 'SP_SET_INSPECT') {

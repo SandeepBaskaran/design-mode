@@ -72,9 +72,15 @@ function physicalKeyMatches(e: ShortcutKeyEvent, sc: { key: string; code?: strin
 }
 
 export function matchShortcut(e: ShortcutKeyEvent, sc: { key: string; modifiers: readonly string[]; code?: string }): boolean {
-  if (e.isComposing || e.keyCode === 229 || (e.ctrlKey && e.getModifierState?.('AltGraph'))) return false;
+  // Block active IME composition (and non-Option 229 process keys), while still
+  // allowing macOS Option+letter dead keys (e.g. Option+I produces key='Dead'
+  // and keyCode=229 on Blink even when not composing).
+  const isMacOptionDeadKey = e.altKey && e.key === 'Dead' && !e.isComposing;
+  if (e.isComposing || (e.keyCode === 229 && !isMacOptionDeadKey) || (e.ctrlKey && e.getModifierState?.('AltGraph'))) return false;
   if (!modifiersMatch(e, sc.modifiers)) return false;
   if (logicalKeyMatches(e, sc.key)) return true;
+  // Apple keyboards emit `Backspace` for the key labelled `delete`.
+  if (sc.modifiers.length === 0 && sc.key === 'Delete' && e.key === 'Backspace') return true;
   if (e.altKey && needsPhysicalFallback(e) && physicalKeyMatches(e, sc)) return true;
   return false;
 }

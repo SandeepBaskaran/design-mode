@@ -50,7 +50,7 @@ import { exportCSS, exportTailwind, exportSCSS, exportJSX, copyToClipboard } fro
 import { buildDomTree, isPageContentSealed } from './dom-tree';
 import { updateComment, addComment, addRegionComment, getPageComments, deleteComment, hideAllPins as hideCommentPins, showAllPins as showCommentPins, setCommentResolved, setCommentPinOffset, persistPageComments, renderPageComments, restoreCommentPins } from './comments';
 import { buildCloudSessionSummary, buildMcpItems } from './mcp-items';
-import { startRegionDraw, cancelRegionDraw, clearPendingRegionBox, type Region } from './region-annotate';
+import { startRegionDraw, cancelRegionDraw, clearPendingRegionBox, isRegionDrawActive, type Region } from './region-annotate';
 import { getChangeComponentContexts } from './change-context';
 // Source detection — kept; surfaced in the prompt + Design tab
 import { getSourceLocation, getComponentHierarchy, openInVSCode } from './source-detection';
@@ -1083,9 +1083,22 @@ function registerAllShortcuts() {
     notifyPanel('ANIMATION_STATE', { payload: getAnimationState() });
   });
   registerShortcut('deselect', () => {
+    if (isRegionDrawActive() || pendingRegion) {
+      cancelRegionDraw();
+      clearPendingRegionBox();
+      pendingRegion = null;
+      notifyPanel('REGION_CANCELLED', {});
+      return;
+    }
     if (isMultiSelectActive()) disableMultiSelect();
     else clearSelectionToHover();
     notifyPanel('STATE_UPDATE', getFullState());
+  });
+  registerShortcut('screenshot', () => {
+    notifyPanel('REQUEST_SCREENSHOT', {});
+  });
+  registerShortcut('toggle-design-mode', () => {
+    notifyPanel('CLOSE_PANEL', {});
   });
   registerShortcut('delete-element', () => {
     deleteSelectedElements(isMultiSelectActive() ? getMultiSelectIds() : [getSelectedElementId() || '']);
