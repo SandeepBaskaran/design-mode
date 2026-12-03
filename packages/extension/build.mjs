@@ -55,6 +55,7 @@ try {
     delete manifest.side_panel;
     delete manifest.sidebar_action;
     delete manifest.browser_specific_settings;
+    delete manifest.commands;
     manifest.permissions = manifest.permissions.filter(permission => permission !== 'sidePanel');
     manifest.permissions.push('devtools');
     manifest.background = { scripts: ['background.js'], persistent: false };

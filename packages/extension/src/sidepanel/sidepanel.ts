@@ -9995,7 +9995,7 @@ function renderSettingsView(): string {
     '</div></div>' +
     (!launchCapabilities.floating ? '' :
     '<div style="' + sS + '"><div style="' + sT + '">Launch</div>' +
-    '<div style="font-size:10px;color:var(--dm-text-dim);margin-bottom:8px;">Where the toolbar icon and Alt+Shift+D open Design Mode. Pin on top starts a floating opener — your browser needs a click in that window to pin.</div>' +
+    '<div style="font-size:10px;color:var(--dm-text-dim);margin-bottom:8px;">Where the toolbar icon and browser shortcut (Alt+D by default) open Design Mode. Pin on top starts a floating opener — your browser needs a click in that window to pin.</div>' +
     '<div role="group" aria-label="Launch surface" style="display:flex;gap:4px;">' +
     '<button data-dm-launch-surface="side-panel" aria-pressed="' + (launchSurface === 'side-panel') + '" style="' + (launchSurface === 'side-panel' ? activeBtn : inactiveBtn) + '">Side panel</button>' +
     '<button data-dm-launch-surface="floating" aria-pressed="' + (launchSurface === 'floating') + '" style="' + (launchSurface === 'floating' ? activeBtn : inactiveBtn) + '">Floating</button>' +
@@ -10104,16 +10104,67 @@ function shortcutChips(sc: { key: string; modifiers: readonly string[] }, compac
 // Keys that can't become Chrome-configurable commands: bare keys (Esc/Delete)
 // and the page-native undo/redo combos. They render in a separate, clearly
 // non-remappable "Fixed" group.
+// Parse a browser-reported `commands.getAll()` shortcut string (e.g. "⌥D" or
+// "Alt+Shift+D") into key + modifiers so it renders with matching keycaps.
+function parseCommandShortcutString(raw: string): { key: string; modifiers: string[] } | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const modifiers: string[] = [];
+  if (s.includes('+')) {
+    const parts = s.split('+').map(p => p.trim()).filter(Boolean);
+    const rawKey = parts.pop() || '';
+    for (const m of parts) {
+      const low = m.toLowerCase();
+      if (low === 'ctrl' || low === 'control') modifiers.push('ctrl');
+      else if (low === 'macctrl') modifiers.push('ctrl');
+      else if (low === 'command' || low === 'cmd' || low === 'meta') modifiers.push('meta');
+      else if (low === 'alt' || low === 'option') modifiers.push('alt');
+      else if (low === 'shift') modifiers.push('shift');
+    }
+    return rawKey ? { key: rawKey, modifiers } : null;
+  }
+  let rest = s;
+  const glyphMap: Array<[string, string]> = [['⌃', 'ctrl'], ['⌥', 'alt'], ['⇧', 'shift'], ['⌘', 'meta']];
+  for (const [glyph, mod] of glyphMap) {
+    if (rest.includes(glyph)) {
+      modifiers.push(mod);
+      rest = rest.split(glyph).join('');
+    }
+  }
+  rest = rest.trim();
+  return rest ? { key: rest, modifiers } : null;
+}
+
 const FIXED_SHORTCUT_ACTIONS = new Set(['deselect', 'delete-element', 'undo', 'redo']);
 
 function renderShortcutsPopover(): string {
   if (!shortcutsOpen) return '';
-  const row = (sc: typeof DEFAULT_SHORTCUTS[number]) =>
-    '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;">' +
-    '<span style="font-size:11px;color:var(--dm-text);">' + escapeAttr(sc.label) + '</span>' +
-    '<span style="display:inline-flex;align-items:center;flex-shrink:0;">' + shortcutChips(sc) + '</span>' +
-    '</div>';
-  // Remappable shortcuts, grouped by category.
+  const row = (sc: typeof DEFAULT_SHORTCUTS[number]) => {
+    if (sc.action === 'toggle-design-mode') {
+      if (IS_SAFARI) {
+        return '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;">' +
+          '<span style="font-size:11px;color:var(--dm-text);">Open Web Inspector</span>' +
+          shortcutChips({ key: 'i', modifiers: ['alt', 'meta'] }) +
+          '</div>';
+      }
+      const liveRaw = browserCommandsLoaded ? browserCommandsMap['_execute_action'] : undefined;
+      const liveParsed = liveRaw ? parseCommandShortcutString(liveRaw) : null;
+      const chipHtml = browserCommandsLoaded
+        ? (liveParsed
+            ? shortcutChips(liveParsed)
+            : '<span style="font-size:10px;color:var(--dm-text-dim);padding:2px 6px;border-radius:4px;border:1px dashed var(--dm-separator-strong);">Set in browser</span>')
+        : shortcutChips(sc);
+      return '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;">' +
+        '<span style="font-size:11px;color:var(--dm-text);">' + escapeAttr(sc.label) + '</span>' +
+        chipHtml +
+        '</div>';
+    }
+    return '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;">' +
+      '<span style="font-size:11px;color:var(--dm-text);">' + escapeAttr(sc.label) + '</span>' +
+      shortcutChips(sc) +
+      '</div>';
+  };
+  // Category-grouped shortcuts.
   const cats: string[] = [];
   const byCat = new Map<string, typeof DEFAULT_SHORTCUTS[number][]>();
   for (const sc of DEFAULT_SHORTCUTS) {
@@ -10136,19 +10187,13 @@ function renderShortcutsPopover(): string {
       fixed.map(row).join('') +
       '</div>'
     : '';
-  const openShortcutNotice = !IS_SAFARI && browserCommandsLoaded && !browserCommandsMap['toggle-design-mode']
-    ? '<div style="margin-bottom:12px;padding:8px 10px;border-radius:6px;background:var(--dm-bg-secondary);border:1px solid var(--dm-separator-strong);display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
-      '<span style="font-size:10px;line-height:1.4;color:var(--dm-text-secondary);">Your browser did not bind <b>Alt+Shift+D</b> to open the panel while closed.</span>' +
-      '<button type="button" data-dm-action="open-browser-shortcuts" style="padding:4px 8px;border-radius:5px;border:1px solid var(--dm-accent-border);background:var(--dm-accent-bg);color:var(--dm-accent);font-size:10px;font-weight:600;cursor:pointer;white-space:nowrap;">Assign shortcut</button>' +
-      '</div>'
-    : '';
   return '<div data-dm-action="close-shortcuts" style="position:fixed;inset:0;z-index:50;background:rgba(0,0,0,0.4);display:flex;align-items:center;justify-content:center;padding:16px;">' +
     '<div data-dm-action="noop" data-dm-shortcuts-card style="background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:10px;box-shadow:0 8px 32px rgba(0,0,0,0.4);width:100%;max-width:425px;max-height:80vh;display:flex;flex-direction:column;overflow:hidden;">' +
     '<div style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--dm-separator);flex-shrink:0;">' +
     '<span style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--dm-text);">' + icon('keyboard', 13) + ' Keyboard shortcuts</span>' +
     '<button data-dm-action="close-shortcuts" aria-label="Close" style="background:none;border:none;color:var(--dm-text-muted);cursor:pointer;display:flex;padding:2px;">' + icon('x', 14) + '</button>' +
     '</div>' +
-    '<div style="padding:12px 14px;overflow-y:auto;">' + openShortcutNotice + groups + fixedGroup + '</div>' +
+    '<div style="padding:12px 14px;overflow-y:auto;">' + groups + fixedGroup + '</div>' +
     '</div></div>';
 }
 
@@ -11016,9 +11061,6 @@ function setupDelegation() {
             }).catch(() => {});
           }
           render();
-          break;
-        case 'open-browser-shortcuts':
-          browser.runtime.sendMessage({ type: 'SP_OPEN_SHORTCUTS_SETTINGS' }).catch(() => {});
           break;
         case 'close-shortcuts': shortcutsOpen = false; render(); break;
         case 'noop': break;
@@ -15134,7 +15176,9 @@ registerShortcut('select-child', () => {
 registerShortcut('open-tokens', () => { toggleTokensDrawer(); });
 registerShortcut('toggle-original', () => { toggleOriginalPreview(); });
 registerShortcut('screenshot', () => { requestScreenshotDebounced(); });
-registerShortcut('toggle-design-mode', () => { closePanelFromShortcut(); });
+if (!IS_SAFARI) {
+  registerShortcut('toggle-design-mode', () => { closePanelFromShortcut(); });
+}
 // dm_changes_export: the CSS export shortcut. Reported once, with the clipboard
 // result (the copy is the handoff), whether it was pressed in the panel or on the page.
 function trackCssExport(ok: boolean, error_code: 'clipboard_denied' | 'unavailable' = 'clipboard_denied') {

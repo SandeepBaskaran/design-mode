@@ -70,19 +70,12 @@
     }
   },
   "commands": {
-    "toggle-design-mode": {
+    "_execute_action": {
       "suggested_key": {
-        "default": "Alt+Shift+D",
-        "mac": "Alt+Shift+D"
+        "default": "Alt+D",
+        "mac": "Alt+D"
       },
-      "description": "Toggle Design Mode"
-    },
-    "dm-capture-screenshot": {
-      "suggested_key": {
-        "default": "Alt+Shift+S",
-        "mac": "Alt+Shift+S"
-      },
-      "description": "Capture with Design Mode"
+      "description": "Activate Design Mode"
     }
   }
 }

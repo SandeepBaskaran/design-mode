@@ -19,7 +19,7 @@ export function Footer() {
       title: "Product",
       links: [
         { name: "Demo", href: "/demo" },
-        { name: "Connect your agent", href: "/#connect" },
+        { name: "Connect your agent", href: "/mcp" },
         { name: "Solutions", href: "/solutions" },
       ],
     },

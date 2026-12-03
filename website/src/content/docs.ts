@@ -51,7 +51,7 @@ export const docs: DocPage[] = [
       },
       {
         heading: "Firefox specifics",
-        body: "Design Mode opens as Firefox's native sidebar rather than a right-docked panel; the toolbar button, the View → Sidebar menu, and Alt+Shift+D all toggle it. For local files, Firefox manages file:// access from about:addons (there's no per-extension “Allow access to file URLs” toggle like Chrome's).",
+        body: "Design Mode opens as Firefox's native sidebar rather than a right-docked panel; the toolbar button, the View → Sidebar menu, and your browser's extension shortcut (Alt+D by default) all toggle it. For local files, Firefox manages file:// access from about:addons (there's no per-extension “Allow access to file URLs” toggle like Chrome's).",
       },
     ],
     related: ["keyboard-shortcuts", "troubleshooting"],
@@ -62,7 +62,7 @@ export const docs: DocPage[] = [
     metaTitle:
       "Keyboard shortcuts — Design Mode side panel shortcuts reference",
     metaDescription:
-      "Every keyboard shortcut in Design Mode — inspector, comments, tabs, undo/redo, screenshot, export CSS — including the two browser-level commands you can rebind. Designed for fast iteration without leaving the keyboard.",
+      "Every keyboard shortcut in Design Mode — inspector, navigation, comments, tabs, undo/redo, design system, preview original, screenshot, export CSS — plus the single browser activation command.",
     keywords: [
       "Design Mode keyboard shortcuts",
       "design tool shortcuts",
@@ -86,7 +86,7 @@ export const docs: DocPage[] = [
       },
       {
         heading: "Opening & toggling Design Mode",
-        body: "Alt+Shift+D opens or toggles Design Mode on Chrome and Firefox without colliding with Windows/Linux Chrome's Alt+D address-bar shortcut (on Safari, open Web Inspector with Option–Command–I). Because browsers treat extension shortcuts as suggested bindings and may leave them unassigned on conflicts or unpacked installs, the Keyboard shortcuts popover lets you open chrome://extensions/shortcuts (or about:addons on Firefox) directly if Alt+Shift+D is unbound.",
+        body: "Design Mode registers a single browser activation shortcut (Alt+D / Option+D by default) under chrome://extensions/shortcuts on Chrome and about:addons on Firefox so you can customize or keep your preferred key (on Safari, open Web Inspector with Option–Command–I). Once the panel is open, hovering any toolbar icon or tab shows its shortcut with keycap icons.",
       },
     ],
     related: ["changes-tab", "mcp-setup"],

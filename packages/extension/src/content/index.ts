@@ -6,6 +6,7 @@
 // ============================================================
 
 import '../platform/polyfill';
+import { IS_SAFARI } from '../platform/target';
 import { rebaseHiddenEffectValue } from './hidden-effects';
 import { whenUserStylesPainted, withTemporaryUserStyles } from './user-styles';
 import { validateImportPayload } from './import-validation';
@@ -1152,9 +1153,11 @@ function registerAllShortcuts() {
   registerShortcut('screenshot', () => {
     notifyPanel('REQUEST_SCREENSHOT', {});
   });
-  registerShortcut('toggle-design-mode', () => {
-    notifyPanel('CLOSE_PANEL', {});
-  });
+  if (!IS_SAFARI) {
+    registerShortcut('toggle-design-mode', () => {
+      notifyPanel('CLOSE_PANEL', {});
+    });
+  }
   registerShortcut('undo', () => {
     runHistoryAction('UNDO');
   });

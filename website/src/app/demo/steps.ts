@@ -26,18 +26,18 @@ export const STEPS: Step[] = [
     title: "Get started",
     body: [
       "Design Mode is a Chrome extension for previewing visual changes on scriptable pages. This practice canvas requires the extension: inspect a card, tweak its padding, review Changes, and use Copy as prompt to hand the spec to a developer or agent.",
-      "Pin the extension and click its icon (or press Alt+Shift+D) to open your chosen launch surface. Alt+Shift+S takes a screenshot.",
+      "Pin the extension and click its icon (or press Alt+D) to open your chosen launch surface. Alt+Shift+S takes a screenshot.",
     ],
     tryIt:
-      "Pin Design Mode in your Chrome toolbar, then click its icon or press Alt+Shift+D to open the side panel.",
+      "Pin Design Mode in your Chrome toolbar, then click its icon or press Alt+D to open the side panel.",
     byBrowser: {
       firefox: {
         body: [
           "Design Mode is a Firefox add-on (140+) for previewing visual changes on scriptable pages. This practice canvas requires the add-on: inspect a card, tweak its padding, review Changes, and use Copy as prompt to hand the spec to a developer or agent.",
-          "Pin the add-on and click its icon (or press Alt+Shift+D) to open the native docked sidebar. Alt+Shift+S takes a screenshot.",
+          "Pin the add-on and click its icon (or press Alt+D) to open the native docked sidebar. Alt+Shift+S takes a screenshot.",
         ],
         tryIt:
-          "Pin Design Mode in your Firefox toolbar, then click its icon or press Alt+Shift+D to open the sidebar.",
+          "Pin Design Mode in your Firefox toolbar, then click its icon or press Alt+D to open the sidebar.",
       },
       safari: {
         body: [
@@ -121,7 +121,7 @@ export const STEPS: Step[] = [
     id: "layers",
     title: "Layers panel",
     body: [
-      "Browse and search the page's DOM tree by tag, class, id, or smart name. Drag rows to reorder elements, toggle visibility with the eye icon, or enable multi-select.",
+      "Browse and search the page's DOM tree by tag, class, id, or smart name. Drag rows to reorder elements, toggle visibility with the eye icon (or Alt+Shift+H), or enable multi-select. Alt+1 jumps straight to Layers.",
     ],
     tryIt:
       "Open the Layers tab, search for 'card' or 'demo', and drag-reorder one of the list items below.",
@@ -260,7 +260,7 @@ export const STEPS: Step[] = [
     id: "presets",
     title: "Presets",
     body: [
-      "Open the Design system panel (swatch-book icon) to save, apply, edit, delete, or import/export reusable style presets across all eight Design-tab sections.",
+      "Open the Design system panel (swatch-book icon or Alt+Shift+T) to save, apply, edit, delete, or import/export reusable style presets across all eight Design-tab sections.",
     ],
     tryIt:
       "Open the swatch-book icon, apply a seeded preset to the block below, then save the block's styles as a new preset.",
@@ -270,7 +270,7 @@ export const STEPS: Step[] = [
     id: "changes",
     title: "Changes panel",
     body: [
-      "Tracks every style, text, DOM, and breakpoint-tagged edit with 'View Original' / 'View Changes' toggling. Revert individual edits, batch-apply a change to matching elements, or export JSON and CSS (Alt+Shift+X).",
+      "Tracks every style, text, DOM, and breakpoint-tagged edit with live Original preview toggling (Alt+Shift+O). Revert individual edits, batch-apply a change to matching elements, or export JSON and CSS (Alt+Shift+X). Alt+3 jumps straight to Changes.",
     ],
     tryIt:
       "Open the Changes tab, toggle 'View Original', test Batch apply (zap icon) on a style change, and export JSON.",
@@ -283,7 +283,7 @@ export const STEPS: Step[] = [
     id: "action-row",
     title: "Action row",
     body: [
-      "The toolbar above the tabs gives quick access to Parent/Child navigation, Duplicate/Remove, Comment, Pause animations, Screenshot, Design system (swatch-book), and Undo/Redo.",
+      "The toolbar above the tabs gives quick access to Parent/Child navigation (Alt+↑/↓), Duplicate (Alt+Shift+V), Delete (Delete / Backspace), Comment (Alt+Shift+C), Annotate (Alt+Shift+R), Screenshot (Alt+Shift+S), Design system (Alt+Shift+T), and Undo/Redo (Cmd/Ctrl+Z & Cmd/Ctrl+Shift+Z). Hover any icon to see its keycap shortcut.",
     ],
     tryIt:
       "Select the badge below, walk Parent/Child, duplicate and remove it, then click Pause animations to freeze the pulse.",

@@ -86,19 +86,19 @@ export const OUTPUT_DETAIL_LEVELS = [
 ] as const;
 
 // Phase 9: Default keyboard shortcuts
-// Alt+Shift+D and Alt+Shift+S are Chrome-configurable commands (declared in
-// manifest `commands`, rebindable at chrome://extensions/shortcuts); the rest
-// are page/panel shortcuts handled in-extension. Shortcuts follow Figma/Framer
-// parallels (1/2/3 tabs, C = comment, R = region, P = pause motion, Del/Undo/Redo)
-// paired with Alt+Shift (or Option+Shift on Mac) so they never collide with
-// browser omnibox (Windows Alt+D), Chrome menus (Alt+F/Alt+E), macOS Option
-// dead keys (Option+I), or tab switching (Cmd/Ctrl+1..3).
+// `_execute_action` in manifest `commands` is the single Chrome/Firefox browser
+// shortcut ("Activate the extension", defaulting to Alt+D) that opens Design
+// Mode; the rest are page/panel shortcuts handled in-extension. Shortcuts
+// follow Figma/Framer parallels (1/2/3 tabs, C = comment, R = region, P = pause
+// motion, V = duplicate, H = hide/show, T = tokens, O = preview original,
+// Alt+Up/Down = parent/child, Del/Undo/Redo) paired with Alt+Shift so they
+// never collide with browser menus, omnibox, macOS Option dead keys, or tabs.
 export const DEFAULT_SHORTCUTS = [
   { key: 'i', modifiers: ['alt', 'shift'], action: 'toggle-inspect', label: 'Toggle Inspect', category: 'General' },
   { key: 't', modifiers: ['alt', 'shift'], action: 'open-tokens', label: 'Design System', category: 'General' },
   { key: 'c', modifiers: ['alt', 'shift'], action: 'add-annotation', label: 'Comment', category: 'Annotations' },
   { key: 'r', modifiers: ['alt', 'shift'], action: 'region-comment', label: 'Region comment', category: 'Annotations' },
-  { key: 'd', modifiers: ['alt', 'shift'], action: 'toggle-design-mode', label: 'Toggle Design Mode', category: 'General' },
+  { key: 'd', modifiers: ['alt'], action: 'toggle-design-mode', label: 'Toggle Design Mode', category: 'General' },
   { key: 'p', modifiers: ['alt', 'shift'], action: 'freeze-animations', label: 'Pause motion', category: 'Animation' },
   { key: 'Escape', modifiers: [], action: 'deselect', label: 'Deselect', category: 'General' },
   { key: 'v', modifiers: ['alt', 'shift'], action: 'duplicate-element', label: 'Duplicate Element', category: 'Editing' },
