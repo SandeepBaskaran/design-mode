@@ -2891,16 +2891,20 @@ function sec(title: string, iconName: keyof typeof icons, content: string, defau
   const chevIcon = isOpen ? 'chevronDown' : 'chevronRight';
   const bodyClass = isOpen ? 'dm-section-body dm-expanded' : 'dm-section-body dm-collapsed';
   const bodyStyle = isOpen ? 'padding:0 14px 14px;max-height:2000px;' : 'padding:0 14px 0;max-height:0;';
-  // Per-section reset — only show when this section has a known property
-  // list AND there's at least one tracked change in that property set.
+  // Per-section edit count + reset — scope strictly to the currently selected
+  // element so untouched elements don't inherit another element's Reset icon.
   let resetBtn = '';
-  if (resetKey && SECTION_PROPS[resetKey]) {
+  let editCount = 0;
+  if (resetKey && SECTION_PROPS[resetKey] && info?.id) {
     const propSet = new Set(SECTION_PROPS[resetKey]);
-    const hasChanges = styleChanges.some(c => propSet.has(c.property));
-    if (hasChanges) {
+    editCount = styleChanges.filter(c => c.elementId === info!.id && propSet.has(c.property)).length;
+    if (editCount > 0) {
       resetBtn = '<button class="dm-section-action" data-dm-reset-section="' + escapeAttr(resetKey) + '" title="Reset ' + escapeAttr(title) + ' changes on this element" aria-label="Reset section">' + icon('rotateCcw', 11) + '</button>';
     }
   }
+  const editBadge = editCount > 0
+    ? '<span title="' + editCount + ' edited property' + (editCount === 1 ? '' : 's') + ' in ' + escapeAttr(title) + '" style="font-size:9px;padding:1px 5px;background:var(--dm-accent-bg);color:var(--dm-accent);border-radius:9999px;font-weight:600;line-height:1.2;">' + editCount + '</span>'
+    : '';
   // Action cluster sits between the title and the chevron. Per-section
   // header buttons (eye, +, advanced toggle) are passed in via `actions`
   // and reset is appended last so it always lives next to the chevron.
@@ -2910,7 +2914,7 @@ function sec(title: string, iconName: keyof typeof icons, content: string, defau
   return '<div style="border-bottom:1px solid var(--dm-separator);">' +
     '<div class="dm-section-header" data-dm-toggle-section="' + id + '" aria-expanded="' + isOpen + '" aria-label="' + title + ' section" style="display:flex;align-items:center;gap:8px;padding:10px 14px;cursor:pointer;user-select:none;">' +
     '<span style="color:var(--dm-text-muted);display:flex;align-items:center;">' + icon(iconName, 14) + '</span>' +
-    '<span style="font-size:11px;font-weight:600;color:var(--dm-text-secondary);flex:1;">' + title + '</span>' +
+    '<span style="font-size:11px;font-weight:600;color:var(--dm-text-secondary);flex:1;display:flex;align-items:center;gap:6px;">' + title + editBadge + '</span>' +
     actionCluster +
     '<span style="color:var(--dm-text-dim);display:flex;">' + icon(chevIcon as keyof typeof icons, 10) + '</span>' +
     '</div><div class="' + bodyClass + '" data-dm-section-body="' + id + '" style="' + bodyStyle + '">' + content + '</div></div>';
@@ -7078,9 +7082,13 @@ function renderStickyBottom(): string {
   // works — the click handler is the gate, not CSS.
   const sendS = 'flex:1;padding:8px 12px;border-radius:8px;font-size:11px;font-weight:500;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:5px;' +
     (sendDis ? 'background:var(--dm-btn-bg-disabled);border:1px solid var(--dm-btn-border-disabled);color:var(--dm-text-dim);cursor:not-allowed;opacity:0.5;' : 'background:var(--dm-accent-bg);border:1px solid var(--dm-accent-border);color:var(--dm-accent);cursor:pointer;');
+  const statusDotColor = mcpState === 'connected' ? '#22c55e' : mcpState === 'running' ? '#f59e0b' : 'var(--dm-text-dim)';
+  const statusDot = (hasChanges && !previewingOriginal && Date.now() >= feedbackSentUntil)
+    ? '<span aria-hidden="true" style="width:6px;height:6px;border-radius:50%;background:' + statusDotColor + ';flex-shrink:0;"></span>'
+    : '';
   return '<div style="border-top:1px solid var(--dm-separator-strong);flex-shrink:0;background:var(--dm-bg);position:sticky;bottom:0;z-index:10;">' + renderLiveFeedbackStatus() + '<div class="dm-handoff-actions" style="display:flex;gap:8px;padding:10px 12px;">' +
     '<button id="dm-copy-prompt-btn" data-dm-action="copy-prompt"' + (copyDis ? ' disabled aria-disabled="true"' : '') + ' title="' + escapeAttr(copyTitle) + '" style="' + copyS + '">' + icon('clipboard', 13) + ' Copy as Prompt</button>' +
-    '<button id="dm-send-agent-btn" data-dm-action="send-to-agent"' + (sendDis ? ' disabled aria-disabled="true"' : '') + ' title="' + escapeAttr(sendTitle) + '" style="' + sendS + '">' + icon('send', 13) + (Date.now() < feedbackSentUntil ? ' Sent!' : ' Send to your AI agent') + '</button></div></div>';
+    '<button id="dm-send-agent-btn" data-dm-action="send-to-agent"' + (sendDis ? ' disabled aria-disabled="true"' : '') + ' title="' + escapeAttr(sendTitle) + '" style="' + sendS + '">' + icon('send', 13) + (Date.now() < feedbackSentUntil ? ' Sent!' : ' Send to your AI agent') + statusDot + '</button></div></div>';
 }
 
 // First-run guidance for "Send to Agent": shown when the button is clicked
@@ -9267,9 +9275,10 @@ function renderChangesTab(): string {
     comment: allItems.filter(i => i.type === 'comment').length,
     token: allItems.filter(i => i.type === 'token').length,
   };
-  const fchip = (f: ChangesFilter, label: string) => {
+  const fchip = (f: ChangesFilter, label: string, alwaysShow = false) => {
     const active = changesFilter === f;
     const n = counts[f];
+    if (!alwaysShow && n === 0 && !active) return '';
     return '<button data-dm-changes-filter="' + f + '" style="padding:3px 9px;background:' + (active ? 'var(--dm-accent-bg)' : 'transparent') +
       ';border:1px solid ' + (active ? 'var(--dm-accent-border)' : 'var(--dm-separator)') +
       ';border-radius:9999px;color:' + (active ? 'var(--dm-accent)' : 'var(--dm-text-secondary)') +
@@ -9277,7 +9286,7 @@ function renderChangesTab(): string {
       label + ' <span style="opacity:0.6;">' + n + '</span></button>';
   };
   const filterChipsRow = '<div style="display:flex;gap:4px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--dm-separator);flex-wrap:wrap;">' +
-    fchip('all', 'All') + fchip('style', 'Appearance') + fchip('text', 'Text') + fchip('dom', 'DOM') + fchip('comment', 'Comments') + fchip('token', 'Tokens') +
+    fchip('all', 'All', true) + fchip('style', 'Appearance') + fchip('text', 'Text') + fchip('dom', 'DOM') + fchip('comment', 'Comments') + fchip('token', 'Tokens') +
     '</div>';
 
   // Comments sub-filter — only renders when the kind filter is 'all' (and

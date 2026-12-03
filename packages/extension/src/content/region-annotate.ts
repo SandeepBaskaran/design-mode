@@ -58,6 +58,17 @@ export function startRegionDraw(complete: (region: Region | null) => void) {
     position: 'fixed', inset: '0', zIndex: String(Z_INDEX.DRAWING_CANVAS),
     cursor: 'crosshair', background: 'rgba(0,0,0,0.04)',
   });
+  const hint = document.createElement('div');
+  hint.textContent = 'Drag to outline a region · Click to drop a box · Esc to cancel';
+  Object.assign(hint.style, {
+    position: 'fixed', top: '12px', left: '50%', transform: 'translateX(-50%)',
+    padding: '6px 12px', borderRadius: '9999px', pointerEvents: 'none',
+    background: 'rgba(17,24,39,0.9)', color: '#F9FAFB',
+    border: '1px solid rgba(251,191,36,0.45)',
+    fontFamily: '-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif',
+    fontSize: '12px', fontWeight: '500', boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
+  });
+  overlay.appendChild(hint);
   document.documentElement.appendChild(overlay);
 
   let startX = 0, startY = 0, drawing = false;
