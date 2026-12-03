@@ -197,7 +197,9 @@ export function renderSendSetupDialog(m: SendSetupModel, deps: SendSetupDeps): s
     '<div role="status" aria-live="polite" data-dm-send-setup-status="' + (status.ok ? 'ok' : 'pending') + '" style="display:flex;align-items:center;gap:6px;padding:6px 8px;background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);border-radius:6px;font-size:11px;color:var(--dm-text);">' +
     '<span aria-hidden="true" style="width:8px;height:8px;border-radius:50%;flex-shrink:0;background:' + status.dot + ';"></span><span>' + esc(status.text) + '</span></div>' +
     '<div style="display:flex;gap:6px;">' +
-    '<button type="button" data-dm-action="send-setup-recheck" data-dm-setup-step="recheck" style="' + BTN_SECONDARY + 'flex:1;">Re-check</button>' +
+    (canSend
+      ? '<button type="button" data-dm-action="send-setup-close" style="' + BTN_SECONDARY + 'flex:1;">Back</button>'
+      : '<button type="button" data-dm-action="send-setup-recheck" data-dm-setup-step="recheck" style="' + BTN_SECONDARY + 'flex:1;">Re-check</button>') +
     '<button type="button" data-dm-action="send-setup-send" ' + (canSend ? '' : 'disabled aria-disabled="true" ') + 'style="' + BTN_PRIMARY + 'flex:1;' + (canSend ? '' : 'opacity:.5;cursor:default;') + '">Send to agent</button>' +
     '</div></div></div>';
 }
