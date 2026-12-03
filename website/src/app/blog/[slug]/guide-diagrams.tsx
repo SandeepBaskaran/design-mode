@@ -31,8 +31,8 @@ export function BrowserParityDiagram() {
     },
     {
       feature: "Open shortcut",
-      chromium: "Alt+D",
-      firefox: "Alt+D",
+      chromium: "Alt+Shift+D",
+      firefox: "Alt+Shift+D",
       safari: "Option–Command–I (Web Inspector)",
     },
     {

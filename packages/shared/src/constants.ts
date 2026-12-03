@@ -86,25 +86,25 @@ export const OUTPUT_DETAIL_LEVELS = [
 ] as const;
 
 // Phase 9: Default keyboard shortcuts
-// Hardcoded defaults. Alt+D and Alt+Shift+S are Chrome-configurable commands
-// (declared in manifest `commands`, rebindable at chrome://extensions/shortcuts);
-// the rest are page/panel shortcuts handled in-extension. Keys lean on Figma
-// conventions (C = comment, R = region/rect)
-// and a single Alt modifier, deliberately avoiding combos the browser/OS
-// claim — notably Alt+F / Alt+E (Chrome menu). Alt+D and Alt+Shift+S are
-// browser commands. Alt+S is not used: on a Mac it types ś, ß, or š.
+// Alt+Shift+D and Alt+Shift+S are Chrome-configurable commands (declared in
+// manifest `commands`, rebindable at chrome://extensions/shortcuts); the rest
+// are page/panel shortcuts handled in-extension. Shortcuts follow Figma/Framer
+// parallels (1/2/3 tabs, C = comment, R = region, P = pause motion, Del/Undo/Redo)
+// paired with Alt+Shift (or Option+Shift on Mac) so they never collide with
+// browser omnibox (Windows Alt+D), Chrome menus (Alt+F/Alt+E), macOS Option
+// dead keys (Option+I), or tab switching (Cmd/Ctrl+1..3).
 export const DEFAULT_SHORTCUTS = [
-  { key: 'i', modifiers: ['alt'], action: 'toggle-inspect', label: 'Toggle Inspect', category: 'General' },
-  { key: 'c', modifiers: ['alt'], action: 'add-annotation', label: 'Comment', category: 'Annotations' },
-  { key: 'r', modifiers: ['alt'], action: 'region-comment', label: 'Region comment', category: 'Annotations' },
-  { key: 'd', modifiers: ['alt'], action: 'toggle-design-mode', label: 'Toggle Design Mode', category: 'General' },
-  { key: 'p', modifiers: ['alt'], action: 'freeze-animations', label: 'Pause motion', category: 'Animation' },
+  { key: 'i', modifiers: ['alt', 'shift'], action: 'toggle-inspect', label: 'Toggle Inspect', category: 'General' },
+  { key: 'c', modifiers: ['alt', 'shift'], action: 'add-annotation', label: 'Comment', category: 'Annotations' },
+  { key: 'r', modifiers: ['alt', 'shift'], action: 'region-comment', label: 'Region comment', category: 'Annotations' },
+  { key: 'd', modifiers: ['alt', 'shift'], action: 'toggle-design-mode', label: 'Toggle Design Mode', category: 'General' },
+  { key: 'p', modifiers: ['alt', 'shift'], action: 'freeze-animations', label: 'Pause motion', category: 'Animation' },
   { key: 'Escape', modifiers: [], action: 'deselect', label: 'Deselect', category: 'General' },
   { key: 'Delete', modifiers: [], action: 'delete-element', label: 'Delete Element', category: 'Editing' },
   { key: 'z', modifiers: ['ctrl'], action: 'undo', label: 'Undo', category: 'Editing' },
   { key: 'z', modifiers: ['ctrl', 'shift'], action: 'redo', label: 'Redo', category: 'Editing' },
   { key: 's', modifiers: ['alt', 'shift'], action: 'screenshot', label: 'Screenshot', category: 'Export' },
-  { key: 'x', modifiers: ['alt'], action: 'export-css', label: 'Export CSS', category: 'Export' },
+  { key: 'x', modifiers: ['alt', 'shift'], action: 'export-css', label: 'Export CSS', category: 'Export' },
   { key: '1', modifiers: ['alt'], action: 'tab-layers', label: 'Layers Tab', category: 'Navigation' },
   { key: '2', modifiers: ['alt'], action: 'tab-design', label: 'Design Tab', category: 'Navigation' },
   { key: '3', modifiers: ['alt'], action: 'tab-changes', label: 'Changes Tab', category: 'Navigation' },

@@ -26,18 +26,18 @@ export const STEPS: Step[] = [
     title: "Get started",
     body: [
       "Design Mode is a Chrome extension for previewing visual changes on scriptable pages. This practice canvas requires the extension: inspect a card, tweak its padding, review Changes, and use Copy as prompt to hand the spec to a developer or agent.",
-      "Pin the extension and click its icon (or press Alt+D) to open your chosen launch surface. Alt+Shift+S takes a screenshot.",
+      "Pin the extension and click its icon (or press Alt+Shift+D) to open your chosen launch surface. Alt+Shift+S takes a screenshot.",
     ],
     tryIt:
-      "Pin Design Mode in your Chrome toolbar, then click its icon or press Alt+D to open the side panel.",
+      "Pin Design Mode in your Chrome toolbar, then click its icon or press Alt+Shift+D to open the side panel.",
     byBrowser: {
       firefox: {
         body: [
           "Design Mode is a Firefox add-on (140+) for previewing visual changes on scriptable pages. This practice canvas requires the add-on: inspect a card, tweak its padding, review Changes, and use Copy as prompt to hand the spec to a developer or agent.",
-          "Pin the add-on and click its icon (or press Alt+D) to open the native docked sidebar. Alt+Shift+S takes a screenshot.",
+          "Pin the add-on and click its icon (or press Alt+Shift+D) to open the native docked sidebar. Alt+Shift+S takes a screenshot.",
         ],
         tryIt:
-          "Pin Design Mode in your Firefox toolbar, then click its icon or press Alt+D to open the sidebar.",
+          "Pin Design Mode in your Firefox toolbar, then click its icon or press Alt+Shift+D to open the sidebar.",
       },
       safari: {
         body: [
@@ -73,7 +73,7 @@ export const STEPS: Step[] = [
     id: "inspector",
     title: "Inspector mode",
     body: [
-      "Toggle Inspect with the crosshair icon (or Alt+I). Hovering outlines elements and updates the indicator chip to 'Hovering'; clicking locks the layer as 'Selected' in the Design tab.",
+      "Toggle Inspect with the crosshair icon (or Alt+Shift+I). Hovering outlines elements and updates the indicator chip to 'Hovering'; clicking locks the layer as 'Selected' in the Design tab.",
       "If Chrome's device toolbar uses touch emulation and blocks hover events, the panel shows a quick prompt to switch it off or continue with tap-to-select.",
     ],
     tryIt:
@@ -110,11 +110,11 @@ export const STEPS: Step[] = [
     id: "annotate-draw",
     title: "Comments & regions",
     body: [
-      "Drop numbered comment pins on any element (Alt+C) or drag a region box (Alt+R). Both track in the Changes tab under the Comments filter without altering page styles.",
+      "Drop numbered comment pins on any element (Alt+Shift+C) or drag a region box (Alt+Shift+R). Both track in the Changes tab under the Comments filter without altering page styles.",
       "Copy as Prompt includes region coordinates; JSON export bundles a zip with one PNG per region when region notes exist.",
     ],
     tryIt:
-      "Press Alt+C to drop a pin on the note below, then Alt+R to drag a region box around it. Check Changes → Comments.",
+      "Press Alt+Shift+C to drop a pin on the note below, then Alt+Shift+R to drag a region box around it. Check Changes → Comments.",
     targetId: "annotate-draw",
   },
   {
@@ -270,7 +270,7 @@ export const STEPS: Step[] = [
     id: "changes",
     title: "Changes panel",
     body: [
-      "Tracks every style, text, DOM, and breakpoint-tagged edit with 'View Original' / 'View Changes' toggling. Revert individual edits, batch-apply a change to matching elements, or export JSON and CSS (Alt+X).",
+      "Tracks every style, text, DOM, and breakpoint-tagged edit with 'View Original' / 'View Changes' toggling. Revert individual edits, batch-apply a change to matching elements, or export JSON and CSS (Alt+Shift+X).",
     ],
     tryIt:
       "Open the Changes tab, toggle 'View Original', test Batch apply (zap icon) on a style change, and export JSON.",

@@ -25,9 +25,9 @@ after(() => {
   }
 });
 
-function optionI() {
+function optionShiftI() {
   const event = Object.assign(new Event('keydown', { cancelable: true }), {
-    key: 'Dead', code: 'KeyI', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false,
+    key: 'Dead', code: 'KeyI', altKey: true, ctrlKey: false, metaKey: false, shiftKey: true,
   });
   document.dispatchEvent(event);
   return event.defaultPrevented;
@@ -51,7 +51,7 @@ test('real keydown dispatcher recovers empty, partial and malformed stored setti
   for (saved of [[], [{ action: 'add-annotation', key: 'k', modifiers: ['alt'] }], [{ action: 'toggle-inspect', key: 42 }]]) {
     await loadShortcuts();
     enableShortcuts();
-    assert.equal(optionI(), true);
+    assert.equal(optionShiftI(), true);
     disableShortcuts();
   }
   assert.equal(calls, 3);
@@ -61,9 +61,9 @@ test('live settings removal restores defaults without duplicating the listener',
   saved = [{ action: 'toggle-inspect', key: 'k', modifiers: ['alt'] }];
   await loadShortcuts();
   enableShortcuts();
-  assert.equal(optionI(), false);
+  assert.equal(optionShiftI(), false);
   assert.equal(listeners.length, 1);
   listeners[0]({ 'dm-shortcuts': {} }, 'local');
-  assert.equal(optionI(), true);
+  assert.equal(optionShiftI(), true);
   disableShortcuts();
 });

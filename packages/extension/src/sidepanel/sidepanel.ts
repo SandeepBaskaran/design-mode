@@ -9941,7 +9941,7 @@ function renderSettingsView(): string {
     '</div></div>' +
     (!launchCapabilities.floating ? '' :
     '<div style="' + sS + '"><div style="' + sT + '">Launch</div>' +
-    '<div style="font-size:10px;color:var(--dm-text-dim);margin-bottom:8px;">Where the toolbar icon and Alt+D open Design Mode. Pin on top starts a floating opener — your browser needs a click in that window to pin.</div>' +
+    '<div style="font-size:10px;color:var(--dm-text-dim);margin-bottom:8px;">Where the toolbar icon and Alt+Shift+D open Design Mode. Pin on top starts a floating opener — your browser needs a click in that window to pin.</div>' +
     '<div role="group" aria-label="Launch surface" style="display:flex;gap:4px;">' +
     '<button data-dm-launch-surface="side-panel" aria-pressed="' + (launchSurface === 'side-panel') + '" style="' + (launchSurface === 'side-panel' ? activeBtn : inactiveBtn) + '">Side panel</button>' +
     '<button data-dm-launch-surface="floating" aria-pressed="' + (launchSurface === 'floating') + '" style="' + (launchSurface === 'floating' ? activeBtn : inactiveBtn) + '">Floating</button>' +
@@ -10068,7 +10068,7 @@ function renderShortcutsPopover(): string {
     : '';
   const openShortcutNotice = !IS_SAFARI && browserCommandsLoaded && !browserCommandsMap['toggle-design-mode']
     ? '<div style="margin-bottom:12px;padding:8px 10px;border-radius:6px;background:var(--dm-bg-secondary);border:1px solid var(--dm-separator-strong);display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
-      '<span style="font-size:10px;line-height:1.4;color:var(--dm-text-secondary);">Your browser did not bind <b>Alt+D</b> to open the panel while closed.</span>' +
+      '<span style="font-size:10px;line-height:1.4;color:var(--dm-text-secondary);">Your browser did not bind <b>Alt+Shift+D</b> to open the panel while closed.</span>' +
       '<button type="button" data-dm-action="open-browser-shortcuts" style="padding:4px 8px;border-radius:5px;border:1px solid var(--dm-accent-border);background:var(--dm-accent-bg);color:var(--dm-accent);font-size:10px;font-weight:600;cursor:pointer;white-space:nowrap;">Assign shortcut</button>' +
       '</div>'
     : '';

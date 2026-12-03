@@ -51,7 +51,7 @@ export const docs: DocPage[] = [
       },
       {
         heading: "Firefox specifics",
-        body: "Design Mode opens as Firefox's native sidebar rather than a right-docked panel; the toolbar button, the View → Sidebar menu, and Alt+D all toggle it. For local files, Firefox manages file:// access from about:addons (there's no per-extension “Allow access to file URLs” toggle like Chrome's).",
+        body: "Design Mode opens as Firefox's native sidebar rather than a right-docked panel; the toolbar button, the View → Sidebar menu, and Alt+Shift+D all toggle it. For local files, Firefox manages file:// access from about:addons (there's no per-extension “Allow access to file URLs” toggle like Chrome's).",
       },
     ],
     related: ["keyboard-shortcuts", "troubleshooting"],
@@ -74,19 +74,19 @@ export const docs: DocPage[] = [
     sections: [
       {
         heading: "In-editor shortcuts",
-        body: "These work both on the page and inside the side panel (as long as you are not typing in an input): Alt+I (Option+I on Mac) toggles Inspect, Alt+C drops a comment pin, Alt+R starts region annotate (drag or click to drop a box, Esc cancels), Alt+P pauses/resumes motion, Alt+Shift+S captures a screenshot, and Alt+X copies exported CSS.",
+        body: "These work both on the page and inside the side panel (unless you are typing in a text field): Alt+Shift+I toggles Inspect, Alt+Shift+C drops a comment pin, Alt+Shift+R starts region annotate (drag or click to drop a box, Esc cancels), Alt+Shift+P pauses/resumes motion, Alt+Shift+S captures a screenshot, and Alt+Shift+X copies exported CSS. Using Alt+Shift (Option+Shift on Mac) avoids browser menu, address-bar, and macOS dead-key conflicts.",
       },
       {
         heading: "Tabs & selection",
-        body: "Alt+1 / Alt+2 / Alt+3 switch between Layers / Design / Changes. Escape cancels region draw or deselects back to hover mode. Delete (or Backspace on Mac) removes the selected element.",
+        body: "Alt+1 / Alt+2 / Alt+3 switch between Layers / Design / Changes (matching Figma's panel shortcuts without colliding with browser tab switching). Escape cancels region draw or deselects back to hover mode. Delete (or Backspace on Mac) removes the selected element.",
       },
       {
         heading: "Undo & redo",
-        body: "Cmd/Ctrl + Z undoes the last style, text, or DOM change. Cmd/Ctrl + Shift + Z (or Ctrl + Y) redoes it. Every change in the Changes tab is reversible individually too.",
+        body: "Cmd/Ctrl + Z undoes the last style, text, or DOM change. Cmd/Ctrl + Shift + Z (or Cmd/Ctrl + Y) redoes it. Every change in the Changes tab is reversible individually too.",
       },
       {
         heading: "Opening & toggling Design Mode",
-        body: "Alt+D opens or toggles Design Mode on Chrome and Firefox (on Safari, open Web Inspector with Option–Command–I). Because browsers treat Alt+D as a suggested extension command key and may leave it unassigned on conflicts or unpacked installs, the Keyboard shortcuts popover lets you open chrome://extensions/shortcuts (or about:addons on Firefox) directly if Alt+D is unbound.",
+        body: "Alt+Shift+D opens or toggles Design Mode on Chrome and Firefox without colliding with Windows/Linux Chrome's Alt+D address-bar shortcut (on Safari, open Web Inspector with Option–Command–I). Because browsers treat extension shortcuts as suggested bindings and may leave them unassigned on conflicts or unpacked installs, the Keyboard shortcuts popover lets you open chrome://extensions/shortcuts (or about:addons on Firefox) directly if Alt+Shift+D is unbound.",
       },
     ],
     related: ["changes-tab", "mcp-setup"],

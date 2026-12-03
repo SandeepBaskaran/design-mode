@@ -1122,7 +1122,7 @@ function registerAllShortcuts() {
     void ensureActiveRoute().then(() => renderSiteExportText('css')).then(css => copyToClipboard(css))
       .then(ok => notifyPanel('CSS_EXPORT_RESULT', { ok }), () => notifyPanel('CSS_EXPORT_RESULT', { ok: false }));
   });
-  // Alt+A — fast path to add a comment on the focused element. Reuses the
+  // Alt+Shift+C — fast path to add a comment on the focused element. Reuses the
   // existing comment infrastructure (pin + side-panel add field); no-op if
   // nothing is selected.
   registerShortcut('add-annotation', () => {
@@ -1130,7 +1130,7 @@ function registerAllShortcuts() {
     if (!sid || !hasExplicitSelection()) return;
     notifyPanel('OPEN_COMMENT_FOR_SELECTED', { elementId: sid });
   });
-  // Alt+R — drag a freeform rectangle to comment on a region of the page
+  // Alt+Shift+R — drag a freeform rectangle to comment on a region of the page
   // that isn't tied to a single element.
   registerShortcut('region-comment', () => { beginRegionDraw(); });
   // Alt+1 / Alt+2 / Alt+3 — jump to a side-panel tab without reaching

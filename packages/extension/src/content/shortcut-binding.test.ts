@@ -75,9 +75,14 @@ describe('modifiers', () => {
     assert.equal(matchShortcut(evt({ key: 'z', code: 'KeyZ', ctrlKey: true }), { key: 'z', modifiers: ['ctrl'] }), true);
   });
 
-  it('requires shift when the binding includes it', () => {
+  it('requires shift when the binding includes it and matches Alt+Shift chords across Mac/Windows', () => {
     assert.equal(matchShortcut(evt({ key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true }), ctrlShiftZ), true);
     assert.equal(matchShortcut(evt({ key: 'z', code: 'KeyZ', ctrlKey: true }), ctrlShiftZ), false);
+    const altShiftI: ShortcutBinding = { key: 'i', modifiers: ['alt', 'shift'] };
+    assert.equal(matchShortcut(evt({ key: 'I', code: 'KeyI', altKey: true, shiftKey: true }), altShiftI), true);
+    assert.equal(matchShortcut(evt({ key: 'ˆ', code: 'KeyI', altKey: true, shiftKey: true }), altShiftI), true);
+    assert.equal(matchShortcut(evt({ key: 'Dead', code: 'KeyI', altKey: true, shiftKey: true, keyCode: 229 }), altShiftI), true);
+    assert.equal(matchShortcut(evt({ key: 'i', code: 'KeyI', altKey: true }), altShiftI), false);
   });
 
   it('rejects Alt+I without Alt and rejects extra Shift', () => {

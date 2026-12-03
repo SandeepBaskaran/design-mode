@@ -28,7 +28,7 @@ Browser-internal pages, extension stores and other protected surfaces cannot be 
 - Safari on Mac: manual install of designmode-for-safari.zip from the latest GitHub release (https://github.com/SandeepBaskaran/design-mode/releases/latest).
 - Core editing, the Changes tab and agent hand-off work in both builds.
 - Pop-out, Document Picture-in-Picture and the screen EyeDropper remain Chromium-only.
-- Chrome toolbar clicks and Alt+D open the launch surface selected in Settings (Side panel by default, Floating, or a Pin-on-top opener). Firefox always opens its sidebar.
+- Chrome toolbar clicks and Alt+Shift+D open the launch surface selected in Settings (Side panel by default, Floating, or a Pin-on-top opener). Firefox always opens its sidebar.
 
 ## Agent hand-off
 

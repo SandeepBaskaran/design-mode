@@ -253,7 +253,7 @@ browser.runtime.onConnect.addListener((port) => {
   });
 });
 
-// Toggle via keyboard command (Alt+D). Firefox's sidebarAction.open() must run
+// Toggle via keyboard command (Alt+Shift+D). Firefox's sidebarAction.open() must run
 // synchronously inside the user-gesture stack, so on Firefox we open FIRST
 // (it targets the active window, no tab lookup needed) before any await.
 let screenshotCommandAt = 0;
