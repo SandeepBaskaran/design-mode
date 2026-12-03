@@ -37,6 +37,7 @@ import { createInspectorOperation, InspectorOperationCancelled, runInspectorActi
 import { componentGroup, groupByComponent, type ComponentContext } from '../component-group';
 import { parseFeedbackSession, type FeedbackSessionView } from './feedback-view';
 import { configureShortcutStorage, enableShortcuts, loadShortcuts, registerShortcut } from '../content/keyboard-shortcuts';
+import { shouldSuppressShortcut } from '../content/shortcut-binding';
 import { diffWords } from './word-diff';
 import { writeScreenshotClipboard } from './screenshot-clipboard';
 import { writeInspectorTextClipboard } from '../inspector/clipboard';
@@ -2271,7 +2272,7 @@ function cancelComment() {
     trackFeature({ feature: 'annotate', kind: regionCommentPending || awaitingRegionDraw ? 'region' : 'element', outcome: 'cancelled' });
   }
   // If a region draw or freshly-drawn region box is active, drop it on the content side.
-  if (awaitingRegionDraw || regionCommentPending) { void runInspectorAction(send({ type: 'SP_CANCEL_REGION_COMMENT' })); }
+  if (awaitingRegionDraw || regionCommentPending) { void send({ type: 'SP_CANCEL_REGION_COMMENT' }).catch(() => {}); }
   commentMode = false; commentText = ''; editingCommentId = null; viewingCommentId = null;
   commentDirty = false; regionCommentPending = false; awaitingRegionDraw = false; render();
 }
@@ -2511,6 +2512,18 @@ function dropZoneAt(target: HTMLElement, clientY: number): 'before' | 'inside' |
   return 'inside';
 }
 
+function switchTab(requested: Tab) {
+  if (tab === requested) return;
+  captureTabScroll();
+  pendingTabScrollRestore = tabScrollPositions[requested] ?? { top: 0, left: 0 };
+  tab = requested;
+  if (requested === 'layers') {
+    void runInspectorAction(refreshDomTree().then(() => scrollSelectedLayerIntoView()));
+  } else {
+    render();
+  }
+}
+
 /* ── Message handling ── */
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (sender.tab && ((myTabId != null && sender.tab.id !== myTabId) || (sender.frameId != null && sender.frameId !== 0)
@@ -2636,21 +2649,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       if (ta) ta.focus();
     }, 30);
   }
-  // Alt+1 / Alt+2 / Alt+3 from the page-side shortcut layer. We mirror
-  // the tab-click handler's side effects (scroll restore for the
-  // destination tab) by setting `pendingTabScrollRestore` before the
-  // re-render — same pattern the user's mouse-click tab switch uses.
+  // Alt+1 / Alt+2 / Alt+3 from the page-side shortcut layer.
   if (msg.type === 'SWITCH_TAB') {
     const requested = msg.tab as Tab | undefined;
-    if (requested && (requested === 'layers' || requested === 'design' || requested === 'changes') && tab !== requested) {
-      captureTabScroll();
-      pendingTabScrollRestore = tabScrollPositions[requested] ?? { top: 0, left: 0 };
-      tab = requested;
-      if (requested === 'layers') {
-        runInspectorAction(refreshDomTree().then(() => scrollSelectedLayerIntoView()));
-      } else {
-        render();
-      }
+    if (requested && (requested === 'layers' || requested === 'design' || requested === 'changes')) {
+      switchTab(requested);
     }
   }
   if (msg.type === 'STATE_UPDATE') {
@@ -2702,7 +2705,21 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   }
   if (msg.type === 'STYLE_OVERRIDE_ERROR') showCaptureToast('error', msg.error);
   if (msg.type === 'COMMENT_ERROR') showCaptureToast('error', msg.error || 'Comment was not saved. Please retry.');
-  if (msg.type === 'CHANGES_UPDATE') { if (typeof msg.routeEditingBlocked === 'boolean') routeEditingBlocked = msg.routeEditingBlocked; styleChanges = msg.styleChanges || styleChanges; textChanges = msg.textChanges || textChanges; domChanges = msg.domChanges || domChanges; comments = msg.comments || comments; tokenChanges = msg.tokenChanges || tokenChanges; componentContexts = msg.componentContexts || {}; if (msg.routeGroups) routeGroups = msg.routeGroups; render(); if (!msg.routeGroups) void runInspectorAction(refreshChanges()); }
+  if (msg.type === 'CHANGES_UPDATE') {
+    if (typeof msg.routeEditingBlocked === 'boolean') routeEditingBlocked = msg.routeEditingBlocked;
+    styleChanges = msg.styleChanges || styleChanges;
+    textChanges = msg.textChanges || textChanges;
+    domChanges = msg.domChanges || domChanges;
+    comments = msg.comments || comments;
+    tokenChanges = msg.tokenChanges || tokenChanges;
+    componentContexts = msg.componentContexts || {};
+    if (typeof msg.undoCount === 'number') undoCount = msg.undoCount;
+    if (typeof msg.redoCount === 'number') redoCount = msg.redoCount;
+    if (msg.info !== undefined) info = msg.info;
+    if (msg.routeGroups) routeGroups = msg.routeGroups;
+    render();
+    if (!msg.routeGroups) void runInspectorAction(refreshChanges());
+  }
   if (msg.type === 'AGENT_PRESENCE_UPDATE') {
     // Presence may arrive after INIT_STATE observed a still-opening transport.
     void runInspectorAction(refreshMcpStatus());
@@ -14338,7 +14355,7 @@ function setupDelegation() {
     // Escape cancels. (Ctrl/Cmd+Enter still submits — it has no Shift.)
     if (target.matches('[data-dm-comment-input]')) {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); runInspectorAction(submitComment()); }
-      else if (e.key === 'Escape') cancelComment();
+      else if (e.key === 'Escape') { e.preventDefault(); cancelComment(); }
       return;
     }
 
@@ -14951,12 +14968,14 @@ document.addEventListener('keydown', (e) => {
     cancelComment();
     return;
   }
-  const tag = (e.target as HTMLElement)?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (shouldSuppressShortcut(e)) return;
 
-  // Undo/Redo
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); runInspectorAction(undoAction()); }
-  if ((e.ctrlKey || e.metaKey) && ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y')) { e.preventDefault(); runInspectorAction(redoAction()); }
+  // Redo fallback for Ctrl/Cmd+Y (standard Ctrl/Cmd+Shift+Z and Undo use registerShortcut below).
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'y') {
+    e.preventDefault();
+    void runInspectorAction(redoAction());
+    return;
+  }
 
   // Escape to deselect. Also tell the PAGE to clear its selection + resize
   // dots and drop back to hover — the page never receives this keydown when
@@ -15000,9 +15019,9 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ── Init ── */
-registerShortcut('tab-layers', () => { tab = 'layers'; render(); });
-registerShortcut('tab-design', () => { tab = 'design'; render(); });
-registerShortcut('tab-changes', () => { tab = 'changes'; render(); });
+registerShortcut('tab-layers', () => { switchTab('layers'); });
+registerShortcut('tab-design', () => { switchTab('design'); });
+registerShortcut('tab-changes', () => { switchTab('changes'); });
 registerShortcut('toggle-inspect', () => {
   if (commentMode) return;
   void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: !inspecting }).then(res => {
@@ -15012,6 +15031,10 @@ registerShortcut('toggle-inspect', () => {
 registerShortcut('add-annotation', () => {
   if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
   startComment();
+  setTimeout(() => {
+    const ta = root.querySelector<HTMLTextAreaElement>('[data-dm-comment-input]');
+    if (ta) ta.focus();
+  }, 30);
 });
 registerShortcut('region-comment', () => { startRegionComment(); });
 registerShortcut('freeze-animations', () => {
@@ -15020,8 +15043,12 @@ registerShortcut('freeze-animations', () => {
     render();
   }));
 });
+registerShortcut('undo', () => { void runInspectorAction(undoAction()); });
+registerShortcut('redo', () => { void runInspectorAction(redoAction()); });
 registerShortcut('delete-element', () => {
-  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  if (commentMode || awaitingRegionDraw) return;
+  const hasSingle = !!info && classifyTag((info.tagName || '').toLowerCase()) !== 'page';
+  if (!hasSingle && multiSelectIds.length === 0) return;
   void runInspectorAction(domAction('delete'));
 });
 registerShortcut('screenshot', () => { requestScreenshotDebounced(); });

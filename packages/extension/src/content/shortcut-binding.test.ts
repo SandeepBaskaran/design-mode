@@ -6,6 +6,7 @@ import {
   matchShortcut,
   mergeSavedShortcuts,
   needsPhysicalFallback,
+  shouldSuppressShortcut,
   type ShortcutBinding,
   type ShortcutKeyEvent,
 } from './shortcut-binding.ts';
@@ -132,22 +133,37 @@ describe('typing / contentEditable safety', () => {
     assert.deepEqual(bindingFromKeyboardEvent(key), { key: 'é', modifiers: [] });
   });
 
-  it('treats input, textarea, select, and contentEditable as typing targets', () => {
+  it('treats text input, textarea, select, and contentEditable as typing targets, but not sliders/checkboxes', () => {
     assert.equal(isTypingTarget({ tagName: 'INPUT' }), true);
+    assert.equal(isTypingTarget({ tagName: 'INPUT', type: 'text' }), true);
+    assert.equal(isTypingTarget({ tagName: 'INPUT', type: 'range' }), false);
+    assert.equal(isTypingTarget({ tagName: 'INPUT', type: 'checkbox' }), false);
+    assert.equal(isTypingTarget({ tagName: 'INPUT', type: 'color' }), false);
     assert.equal(isTypingTarget({ tagName: 'TEXTAREA' }), true);
     assert.equal(isTypingTarget({ tagName: 'SELECT' }), true);
     assert.equal(isTypingTarget({ tagName: 'DIV', isContentEditable: true }), true);
     assert.equal(isTypingTarget({ tagName: 'DIV', isContentEditable: false }), false);
     assert.equal(isTypingTarget(null), false);
   });
+
+  it('allows Undo/Redo/Delete and Alt shortcuts when focus sits on a select dropdown', () => {
+    const select = { tagName: 'SELECT' };
+    assert.equal(shouldSuppressShortcut({ target: select, key: 'i', altKey: false, ctrlKey: false, metaKey: false }), true);
+    assert.equal(shouldSuppressShortcut({ target: select, key: 'z', altKey: false, ctrlKey: true, metaKey: false }), false);
+    assert.equal(shouldSuppressShortcut({ target: select, key: 'Delete', altKey: false, ctrlKey: false, metaKey: false }), false);
+    assert.equal(shouldSuppressShortcut({ target: select, key: 'i', altKey: true, ctrlKey: false, metaKey: false }), false);
+    assert.equal(shouldSuppressShortcut({ target: { tagName: 'INPUT', type: 'text' }, key: 'Delete', altKey: false, ctrlKey: false, metaKey: false }), true);
+  });
 });
 
 describe('custom recorder roundtrip', () => {
-  it('stores a logical letter + physical code for Option-transformed keys', () => {
+  it('stores a logical letter + physical code for Option-transformed keys and Blink dead keys', () => {
     const binding = bindingFromKeyboardEvent(evt({ key: 'ˆ', code: 'KeyI', altKey: true }));
     assert.deepEqual(binding, { key: 'i', modifiers: ['alt'], code: 'KeyI' });
     assert.equal(matchShortcut(evt({ key: 'ˆ', code: 'KeyI', altKey: true }), binding!), true);
     assert.equal(matchShortcut(evt({ key: 'Dead', code: 'KeyI', altKey: true }), binding!), true);
+    const macDeadBinding = bindingFromKeyboardEvent(evt({ key: 'Dead', code: 'KeyI', altKey: true, keyCode: 229 }));
+    assert.deepEqual(macDeadBinding, { key: 'i', modifiers: ['alt'], code: 'KeyI' });
   });
 
   it('round-trips Option+digit without persisting the glyph', () => {

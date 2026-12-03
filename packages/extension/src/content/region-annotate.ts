@@ -47,6 +47,7 @@ function showPendingRegionBox(region: Region) {
 
 export function clearPendingRegionBox() {
   if (pendingBox) { pendingBox.remove(); pendingBox = null; }
+  document.querySelectorAll('.dm-comment-region:not([data-dm-comment-id])').forEach(el => el.remove());
 }
 
 export function startRegionDraw(complete: (region: Region | null) => void) {
@@ -55,6 +56,7 @@ export function startRegionDraw(complete: (region: Region | null) => void) {
   onComplete = complete;
 
   overlay = document.createElement('div');
+  overlay.id = 'dm-region-overlay';
   overlay.dataset.dmUi = '1';
   Object.assign(overlay.style, {
     position: 'fixed', inset: '0', zIndex: String(Z_INDEX.DRAWING_CANVAS),
@@ -161,4 +163,5 @@ function teardown() {
   removeKeyListener?.();
   if (rectEl) { rectEl.remove(); rectEl = null; }
   if (overlay) { overlay.remove(); overlay = null; }
+  document.getElementById('dm-region-overlay')?.remove();
 }

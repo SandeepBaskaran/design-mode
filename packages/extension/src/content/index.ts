@@ -28,7 +28,7 @@ import { initCustomCursor, applyBaseCursor, clearBaseCursor } from './custom-cur
 import { getStyleChanges, getTextChanges, getDomChanges, clearAllChanges, applyStyleChange, applyWithCompanions, computeCompanions, applyTextChange, applyHtmlChange, applyAttributeChange, removeStyleChange, removeDomChange, removeTextChange, recordDomChange, connectToServer, disconnectFromServer, isConnected, isAgentConnected, getChangeReport, reorderChange, getAllChanges, replaySession, setOverridesEnabled, applyChangesPayload, setUnhandledMessageHandler, sendRelayResponse, setChangesStatus, syncCommentChange, syncCommentDeleted, stageAgentHandoff, getFeedbackSessionView, isLiveFeedbackSupported, stopFeedbackSessionFromUi } from './change-tracker';
 import { isSafeRichTextHref } from '../rich-text-preservation';
 import { copyElement, pasteElement, duplicateElement, moveElement } from './html-editor';
-import { isTypingTarget } from './shortcut-binding';
+import { shouldSuppressShortcut } from './shortcut-binding';
 import { deleteElements, type DeleteCommand } from './delete-command';
 import { beginMove, type MoveCommand } from './move-command';
 import { previewOriginal, restoreOriginalPreview } from './original-preview';
@@ -1044,17 +1044,22 @@ function clearSelectionToHover() {
   notifyPanel('ELEMENT_DESELECTED', {});
 }
 
-function onHistoryKeyDown(event: KeyboardEvent) {
-  if (!on || !dmIsActiveInstance() || isTypingTarget(event.target) || event.isComposing || event.altKey) return;
-  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return;
-  const type = event.shiftKey ? 'REDO' : 'UNDO';
-  if (!(event.shiftKey ? redoStack : undoStack).length) return;
-  event.preventDefault();
-  event.stopPropagation();
+function runHistoryAction(type: 'UNDO' | 'REDO'): boolean {
+  if (!(type === 'REDO' ? redoStack : undoStack).length) return false;
   handleContentMessage({ type }, {}, response => {
     notifyPanel('CHANGES_UPDATE', response);
     notifyPanel('STATE_UPDATE', getFullState());
   });
+  return true;
+}
+
+function onHistoryKeyDown(event: KeyboardEvent) {
+  if (!on || !dmIsActiveInstance() || shouldSuppressShortcut(event) || event.isComposing || event.altKey) return;
+  if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.key.toLowerCase() !== 'y') return;
+  if (!redoStack.length) return;
+  event.preventDefault();
+  event.stopPropagation();
+  runHistoryAction('REDO');
 }
 
 function deleteSelectedElements(ids: string[]) {
@@ -1100,8 +1105,18 @@ function registerAllShortcuts() {
   registerShortcut('toggle-design-mode', () => {
     notifyPanel('CLOSE_PANEL', {});
   });
+  registerShortcut('undo', () => {
+    runHistoryAction('UNDO');
+  });
+  registerShortcut('redo', () => {
+    runHistoryAction('REDO');
+  });
   registerShortcut('delete-element', () => {
-    deleteSelectedElements(isMultiSelectActive() ? getMultiSelectIds() : [getSelectedElementId() || '']);
+    if (isRegionDrawActive()) return;
+    const ids = isMultiSelectActive()
+      ? getMultiSelectIds()
+      : (hasExplicitSelection() && getSelectedElementId() ? [getSelectedElementId()!] : []);
+    if (ids.length > 0) deleteSelectedElements(ids);
   });
   registerShortcut('export-css', () => {
     void ensureActiveRoute().then(() => renderSiteExportText('css')).then(css => copyToClipboard(css))
