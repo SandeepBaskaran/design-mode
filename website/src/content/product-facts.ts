@@ -20,7 +20,7 @@ export const faqGroups: FaqGroup[] = [
       {
         question: "What can I edit?",
         answer:
-          "On a scriptable webpage, you can inspect elements and change layout, typography, colour, spacing, effects, motion, text and DOM structure. Design Mode records style, text, DOM and comment changes in the Changes tab. Browser-internal pages, extension stores and other protected surfaces cannot be scripted by browser extensions.",
+          "On a scriptable webpage, you can inspect elements and change layout, typography, colour, spacing, effects, motion, text and DOM structure — including inline switching of CSS custom properties and Tailwind design tokens. You can work keyboard-first with Alt+D, Delete/Backspace, Cmd/Ctrl+Z undo/redo and 19 in-editor shortcuts. Design Mode records style, text, DOM and comment changes in the Changes tab. Browser-internal pages, extension stores and other protected surfaces cannot be scripted by browser extensions.",
       },
       {
         question: "Does it work on localhost and sites I'm logged into?",

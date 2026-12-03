@@ -124,6 +124,7 @@ export default async function BlogPostPage({
           description: p.metaDescription,
           url,
           datePublished: p.datePublished,
+          dateModified: p.dateModified ?? p.datePublished,
         })}
       />
       <JsonLd

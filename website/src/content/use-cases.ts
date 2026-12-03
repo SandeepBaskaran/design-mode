@@ -39,7 +39,7 @@ export const useCases: UseCase[] = [
     persona: "Frontend developers",
     title: "Tune a component visually",
     summary:
-      "Adjust spacing, colour and type on the rendered component, then hand the recorded values to an agent that can map them back to your utilities or tokens.",
+      "Adjust spacing, colour, type and CSS/Tailwind design tokens inline on the rendered component, then hand the recorded values to an agent that maps them back cleanly.",
   },
   {
     slug: "figma-to-code-without-figma",
@@ -95,6 +95,6 @@ export const useCases: UseCase[] = [
     persona: "Design-system maintainers",
     title: "Audit a deployed app",
     summary:
-      "Walk the rendered app, replace off-spec colour, spacing, type or radius, and export that audit.",
+      "Walk the rendered app, swap hardcoded values for existing design tokens inline using the ◆/◇ token picker, and export that audit.",
   },
 ];

@@ -58,6 +58,7 @@ export const softwareApplicationSchema = {
     "A browser extension for Chrome, Firefox and Safari for visually editing a rendered webpage, recording the changes, and handing them to a coding agent.",
   applicationCategory: "DesignApplication",
   applicationSubCategory: "BrowserExtension",
+  operatingSystem: "macOS, Windows, Linux",
   softwareRequirements:
     "Desktop Chromium browser with Manifest V3 side-panel support, Firefox 140+, or Safari on macOS with Web Inspector",
   url: SITE_URL,
@@ -65,6 +66,15 @@ export const softwareApplicationSchema = {
   installUrl: [CHROME_URL, FIREFOX_URL, SAFARI_URL],
   sameAs: [REPO_URL, CHROME_URL, FIREFOX_URL, SAFARI_URL],
   softwareVersion: "3.3.0",
+  dateModified: "2026-12-03",
+  featureList: [
+    "Live visual inspection and editing of layout, typography, colour, fills, strokes, effects, motion and DOM structure",
+    "Inline search-and-pick design token switcher (CSS custom properties and Tailwind variables) across Color, Fill, Stroke, Typography and Spacing",
+    "Keyboard-first editing with browser-level activation (Alt+D), Delete/Backspace, Cmd/Ctrl+Z undo/redo and 19 in-editor shortcuts",
+    "Element and freeform region annotations with cropped screenshots",
+    "Persistent Change History (Changes tab) with search, filters, Markdown Copy as Prompt and JSON export",
+    "Cloud, Local and Self-hosted MCP server modes with eight common tools for Claude Code, Cursor and compatible agents",
+  ],
   license: "https://opensource.org/licenses/MIT",
   isPartOf: { "@id": IDS.website },
   offers: {

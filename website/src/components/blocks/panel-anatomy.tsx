@@ -84,8 +84,8 @@ const items = [
   {
     title: "Design",
     lines: [
-      "Adjust layout, typography, colour, effects and motion.",
-      "Use visual controls to change the selected element.",
+      "Adjust layout, typography, colour, effects and motion, and switch CSS design tokens inline.",
+      "Use visual controls and keyboard shortcuts to edit the selected element.",
     ],
   },
   {
@@ -168,11 +168,11 @@ const stageNotes = {
   Footer: [
     {
       icon: Clipboard,
-      text: "Copy as Prompt — paste your edits into a coding agent.",
+      text: "Copy as prompt — paste your edits into a coding agent.",
     },
     {
       icon: Send,
-      text: "Send to your AI agent — hand off over a connected MCP session.",
+      text: "Send to agent — hand off over a connected MCP session.",
     },
   ],
 };
@@ -505,10 +505,10 @@ function PanelReplica({ active }: { active: string }) {
             )}
             <div className={styles.footer}>
               <span>
-                <Clipboard size={13} /> Copy as Prompt
+                <Clipboard size={13} /> Copy as prompt
               </span>
               <span>
-                <Send size={13} /> Send to your AI agent
+                <Send size={13} /> Send to agent
               </span>
             </div>
           </div>

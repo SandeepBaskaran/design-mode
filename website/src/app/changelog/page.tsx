@@ -3,6 +3,7 @@ import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 
 import { Background } from "@/components/background";
+import { JsonLd, articleSchema } from "@/components/site/json-ld";
 import { SectionHeader, sectionPadding } from "@/components/site/section-header";
 import { releases } from "@/content/changelog";
 
@@ -60,8 +61,20 @@ function formatDate(iso: string): string {
 }
 
 export default function ChangelogPage() {
+  const latest = releases[0];
   return (
     <>
+      <JsonLd
+        data={articleSchema({
+          title: "Design Mode Changelog",
+          description:
+            "Dated release highlights for Design Mode, including v3.3.0 (December 3, 2026).",
+          url: "https://designmode.app/changelog",
+          datePublished: releases[releases.length - 1]?.date ?? "2026-12-03",
+          dateModified: latest?.date ?? "2026-12-03",
+          type: "TechArticle",
+        })}
+      />
       <Background>
         <section className={sectionPadding}>
           <div className="container max-w-5xl">

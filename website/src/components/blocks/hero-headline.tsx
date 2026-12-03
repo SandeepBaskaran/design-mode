@@ -55,6 +55,10 @@ export function HeroHeadline() {
           <span>agent&apos;s work</span>
         </span>
       </h1>
+      <span className="sr-only">
+        Supported AI coding agents: Claude, OpenAI, Gemini, Perplexity, Cursor,
+        Windsurf, and Antigravity.
+      </span>
     </div>
   );
 }

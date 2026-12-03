@@ -6,6 +6,7 @@ export type DocPage = {
   metaTitle: string;
   metaDescription: string;
   keywords: string[];
+  dateModified?: string;
   intro: string;
   sections: {
     heading: string;
@@ -28,8 +29,10 @@ export const docs: DocPage[] = [
       "Design Mode Firefox",
       "Firefox add-on",
       "Chrome vs Firefox extension",
+      "Safari Web Inspector extension",
       "browser feature parity",
     ],
+    dateModified: "2026-12-03",
     intro:
       "Design Mode runs on Chromium browsers (Chrome, Edge, Brave, Arc), Firefox 140+ and Safari on Mac. Everything core is available across browsers; a few extras depend on browser APIs, and Safari needs a short manual setup.",
     sections: [
@@ -69,6 +72,7 @@ export const docs: DocPage[] = [
       "Chrome extension shortcuts",
       "keyboard reference",
     ],
+    dateModified: "2026-12-03",
     intro:
       "Design Mode has 20 keyboard shortcuts covering the inspector, parent/child navigation, duplicate/hide/delete, comments, tabs, undo/redo, design system, preview original, screenshots, CSS export, and toggling the editor — working both on the inspected page and while the side panel is focused.",
     sections: [
@@ -104,8 +108,9 @@ export const docs: DocPage[] = [
       "VS Code MCP",
       "Claude Desktop MCP",
     ],
+    dateModified: "2026-12-03",
     intro:
-      "Start with the copyable setup prompt at https://designmode.app/mcp, or configure your client below. Examples were checked against first-party documentation on 29 September 2026. MCP support, policy and reload behaviour vary by client version.",
+      "Start with the copyable setup prompt at https://designmode.app/mcp, or configure your client below. Examples match the 3.3.0 setup guides (reviewed 3 December 2026). MCP support, policy and reload behaviour vary by client version.",
     sections: [
       {
         heading: "1. Cloud — the default",
