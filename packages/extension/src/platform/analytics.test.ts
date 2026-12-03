@@ -86,6 +86,13 @@ test('allowlist strips page content, URLs, selectors, tokens and raw errors', ()
   assert.deepEqual(styleAnalytics('flexGrow'), { prop: 'flex-grow', category: 'layout' });
   assert.deepEqual(styleAnalytics('clipPath'), { prop: 'clip-path', category: 'effects' });
   assert.deepEqual(styleAnalytics('gridTemplateAreas'), { prop: 'grid-template-areas', category: 'layout' });
+  assert.deepEqual(styleAnalytics('alignItems'), { prop: 'align-items', category: 'layout' });
+  assert.deepEqual(styleAnalytics('justifyContent'), { prop: 'justify-content', category: 'layout' });
+  assert.deepEqual(styleAnalytics('__opacity_pct'), { prop: 'opacity', category: 'effects' });
+  assert.deepEqual(styleAnalytics('__effect_overlay'), { prop: 'effect-overlay', category: 'effects' });
+  assert.deepEqual(styleAnalytics('__effect_hidden'), { prop: 'effect-hidden', category: 'effects' });
+  assert.deepEqual(styleAnalytics('__motion_hover__transform'), { prop: 'transform', category: 'effects' });
+  assert.deepEqual(boundedEvent({ feature: 'motion_preview', outcome: 'command_acknowledged', action: 'replay', section: 'motion', motion_trigger: 'appear', selector: '#secret' }), { feature: 'motion_preview', outcome: 'command_acknowledged', action: 'replay', section: 'motion', motion_trigger: 'appear' });
   assert.deepEqual(styleAnalyticsList([
     { property: 'paddingTop', value: '8px' },
     { property: 'paddingRight', value: '8px' },

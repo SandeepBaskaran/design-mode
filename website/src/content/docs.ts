@@ -136,7 +136,7 @@ export const docs: DocPage[] = [
       },
       {
         heading: "Available tools and progressive reads",
-        body: "All modes expose get_session_summary, get_changes, get_screenshot, export_changes, apply_changes, set_change_status, mark_comment_resolved and clear_changes. Start with the summary, then fetch changes once and select unresolved IDs locally: get_changes has no pagination, status filter or max_chars. Use get_screenshot with a returned selector, elementId or commentId (not a raw region argument). export_changes requires format css, tailwind, scss or jsx. Bound writes to explicit IDs; omitting ids in set_change_status affects all items. The icon-led reference is at https://designmode.app/mcp.",
+        body: "All modes expose get_session_summary, get_changes, get_screenshot, export_changes, apply_changes, set_change_status, mark_comment_resolved and clear_changes. Start with the summary, then fetch changes once and select unresolved IDs locally: get_changes has no pagination, status filter or max_chars. Use get_screenshot with a returned selector, elementId or commentId (not a raw region argument). export_changes requires format css, tailwind, scss or jsx. Bound writes and selective cleanup to explicit IDs; omitting ids in set_change_status or clear_changes affects all items. The icon-led reference is at https://designmode.app/mcp.",
       },
       {
         heading: "Local live rounds and the agent skill",

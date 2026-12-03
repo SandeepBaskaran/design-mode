@@ -787,11 +787,23 @@ function dispatchCloudMessage(msg: any) {
       return;
     }
     // Agent-initiated clear — local (CLEAR_CHANGES) and cloud
-    // (CLOUD_CLEAR_CHANGES) run the same full clear as the panel's
-    // Clear All, then refresh the panel since the user didn't click it.
+    // (CLOUD_CLEAR_CHANGES) either clear everything (`performSiteClear`) or,
+    // when `payload.ids` is provided, revert and remove only those change/comment IDs.
     case 'CLEAR_CHANGES':
     case 'CLOUD_CLEAR_CHANGES':
       (async () => {
+        const ids = Array.isArray(msg.payload?.ids)
+          ? msg.payload.ids.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+          : [];
+        if (ids.length > 0) {
+          let count = 0;
+          for (const id of ids) {
+            if (await removeSingleChangeById(id)) count++;
+          }
+          try { notifyPanel('CHANGES_UPDATE', await getChangesPayload()); } catch { /* panel closed */ }
+          sendRelayResponse(msg.requestId, { ok: true, count });
+          return;
+        }
         await performSiteClear();
         try { notifyPanel('CHANGES_UPDATE', await getChangesPayload()); } catch { /* panel closed */ }
         sendRelayResponse(msg.requestId, { ok: true });
@@ -1112,6 +1124,96 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }, error => respond({ ok: false, error: String(error) }));
   return true;
 });
+
+// Revert and remove one change or comment by its tracked ID (supports raw
+// comment IDs returned by MCP `get_changes` as well as `comment-<id>` UI IDs).
+async function removeSingleChangeById(id: string): Promise<boolean> {
+  if (!id) return false;
+  if (id.startsWith('comment-')) {
+    const commentId = id.slice('comment-'.length);
+    await deleteComment(commentId);
+    syncCommentDeleted(commentId);
+    return true;
+  }
+  const styleChange = getStyleChanges().find(c => c.id === id);
+  if (styleChange) {
+    const el = getElementById(styleChange.elementId);
+    if (el) (el.style as any)[styleChange.property] = styleChange.oldValue;
+    removeStyleChange(id);
+    return true;
+  }
+  const textChange = getTextChanges().find(c => c.id === id);
+  if (textChange) {
+    const el = getElementById(textChange.elementId);
+    if (el) {
+      if (textChange.attributeName) {
+        if (textChange.oldText) el.setAttribute(textChange.attributeName, textChange.oldText);
+        else el.removeAttribute(textChange.attributeName);
+      } else if (textChange.isHtml) el.innerHTML = textChange.oldText;
+      else el.textContent = textChange.oldText;
+    }
+    removeTextChange(id);
+    return true;
+  }
+  const domChange = getDomChanges().find(c => c.id === id);
+  if (domChange) {
+    try {
+      if (domChange.action === 'duplicate' || domChange.action === 'insert') {
+        const el = getElementById(domChange.elementId) ||
+          (domChange.selector ? document.querySelector(domChange.selector) as HTMLElement | null : null);
+        if (el) el.remove();
+        document.querySelectorAll(`[data-dm-id="${domChange.elementId}"]`).forEach(n => n.remove());
+        document.querySelectorAll(`.dm-clone-${domChange.elementId}`).forEach(n => n.remove());
+        for (const c of getStyleChanges()) {
+          if (c.elementId === domChange.elementId) removeStyleChange(c.id);
+        }
+        for (const c of getTextChanges()) {
+          if (c.elementId === domChange.elementId) removeTextChange(c.id);
+        }
+        for (const c of getDomChanges()) {
+          if (c.id !== domChange.id && c.elementId === domChange.elementId) removeDomChange(c.id);
+        }
+      } else if (domChange.action === 'delete' && domChange.outerHTML) {
+        const stillThere = document.querySelector(`[data-dm-id="${domChange.elementId}"]`);
+        if (!stillThere) {
+          const temp = document.createElement('div');
+          temp.innerHTML = domChange.outerHTML;
+          const restored = temp.firstElementChild as HTMLElement | null;
+          if (restored) {
+            let placed = false;
+            if (domChange.origin) {
+              let parent: HTMLElement | null = null;
+              const originParentId = (domChange.origin as any).parentId;
+              if (originParentId) {
+                parent = document.querySelector(`[data-dm-id="${originParentId}"]`) as HTMLElement | null;
+              }
+              if (!parent && domChange.origin.parentSelector) {
+                try { parent = document.querySelector(domChange.origin.parentSelector) as HTMLElement | null; } catch {}
+              }
+              if (parent) {
+                const idx = Math.min(domChange.origin.index, parent.children.length);
+                const before = parent.children[idx];
+                if (before) parent.insertBefore(restored, before);
+                else parent.appendChild(restored);
+                placed = true;
+              }
+            }
+            if (!placed) (document.body || document.documentElement).appendChild(restored);
+          }
+        }
+      }
+    } catch {}
+    removeDomChange(id);
+    return true;
+  }
+  const comments = await getPageComments();
+  if (comments.some(c => c.id === id)) {
+    await deleteComment(id);
+    syncCommentDeleted(id);
+    return true;
+  }
+  return false;
+}
 
 function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => void) {
   // Decline if a newer injection has superseded this instance (see the
@@ -1546,101 +1648,11 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
 
     // New: Remove/revert a specific change
     case 'REMOVE_CHANGE': {
-      if (msg.changeId?.startsWith('comment-')) {
-        const commentId = msg.changeId.replace('comment-', '');
-        deleteComment(commentId).then(async () => { syncCommentDeleted(commentId); const p = await getChangesPayload(); sendResponse({ ok: true, ...p }); }).catch(error => sendResponse({ ok: false, error: String(error) }));
-        return true;
-      }
-      const styleChange = getStyleChanges().find(c => c.id === msg.changeId);
-      if (styleChange) {
-        const el = getElementById(styleChange.elementId);
-        if (el) (el.style as any)[styleChange.property] = styleChange.oldValue;
-        removeStyleChange(msg.changeId);
-      } else {
-        const textChange = getTextChanges().find(c => c.id === msg.changeId);
-        if (textChange) {
-          const el = getElementById(textChange.elementId);
-          if (el) {
-            if (textChange.attributeName) {
-              if (textChange.oldText) el.setAttribute(textChange.attributeName, textChange.oldText); else el.removeAttribute(textChange.attributeName);
-            } else if (textChange.isHtml) el.innerHTML = textChange.oldText;
-            else el.textContent = textChange.oldText;
-          }
-          removeTextChange(msg.changeId);
-        } else {
-          // DOM change — actually reverse the action when possible.
-          // Mirrors `revertAllPageMutations`'s per-action logic so a
-          // single-row revert behaves identically to Clear All for that
-          // change, including the belt-and-braces sweeps that catch
-          // stale elementMap entries and React data-dm-id strips.
-          const domChange = getDomChanges().find(c => c.id === msg.changeId);
-          if (domChange) {
-            try {
-              if (domChange.action === 'duplicate' || domChange.action === 'insert') {
-                // Primary: id lookup. Fallback: position-based selector.
-                const el = getElementById(domChange.elementId) ||
-                  (domChange.selector ? document.querySelector(domChange.selector) as HTMLElement | null : null);
-                if (el) el.remove();
-                // Belt-and-braces: any other element bearing this dm-id
-                // (elementMap drift) and the dm-clone-<id> marker class
-                // (survives a React strip of data-dm-id).
-                document.querySelectorAll(`[data-dm-id="${domChange.elementId}"]`).forEach(n => n.remove());
-                document.querySelectorAll(`.dm-clone-${domChange.elementId}`).forEach(n => n.remove());
-                // Cascade: a duplicate/insert that's being reverted no
-                // longer exists on the page, so any style/text/move/
-                // delete records pointing at the same elementId are
-                // orphans. Drop them so the Changes tab doesn't keep
-                // showing stale rows the user can't act on.
-                for (const c of getStyleChanges()) {
-                  if (c.elementId === domChange.elementId) removeStyleChange(c.id);
-                }
-                for (const c of getTextChanges()) {
-                  if (c.elementId === domChange.elementId) removeTextChange(c.id);
-                }
-                for (const c of getDomChanges()) {
-                  if (c.id !== domChange.id && c.elementId === domChange.elementId) {
-                    removeDomChange(c.id);
-                  }
-                }
-              } else if (domChange.action === 'delete' && domChange.outerHTML) {
-                // Use data-dm-id (stable) for the still-there check.
-                // The saved selector is position-based and can match the
-                // sibling that slid into the deleted element's slot.
-                const stillThere = document.querySelector(`[data-dm-id="${domChange.elementId}"]`);
-                if (!stillThere) {
-                  const temp = document.createElement('div');
-                  temp.innerHTML = domChange.outerHTML;
-                  const restored = temp.firstElementChild as HTMLElement | null;
-                  if (restored) {
-                    let placed = false;
-                    if (domChange.origin) {
-                      let parent: HTMLElement | null = null;
-                      const originParentId = (domChange.origin as any).parentId;
-                      if (originParentId) {
-                        parent = document.querySelector(`[data-dm-id="${originParentId}"]`) as HTMLElement | null;
-                      }
-                      if (!parent && domChange.origin.parentSelector) {
-                        try { parent = document.querySelector(domChange.origin.parentSelector) as HTMLElement | null; } catch {}
-                      }
-                      if (parent) {
-                        const idx = Math.min(domChange.origin.index, parent.children.length);
-                        const before = parent.children[idx];
-                        if (before) parent.insertBefore(restored, before);
-                        else parent.appendChild(restored);
-                        placed = true;
-                      }
-                    }
-                    if (!placed) (document.body || document.documentElement).appendChild(restored);
-                  }
-                }
-              }
-              // 'move' has no original-position info — record removal only
-            } catch {}
-            removeDomChange(msg.changeId);
-          }
-        }
-      }
-      getChangesPayload().then(p => sendResponse({ ok: true, ...p })).catch(error => sendResponse({ ok: false, error: String(error) })); return true;
+      removeSingleChangeById(String(msg.changeId || ''))
+        .then(() => getChangesPayload())
+        .then(p => sendResponse({ ok: true, ...p }))
+        .catch(error => sendResponse({ ok: false, error: String(error) }));
+      return true;
     }
 
     case 'SET_TEXT': {
@@ -2003,6 +2015,21 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     }
     case 'CLEAR_SITE_CHANGES':
     case 'CLEAR_CHANGES': {
+      const rawIds = msg.type === 'CLEAR_CHANGES' ? (msg.ids ?? msg.payload?.ids) : undefined;
+      const ids = Array.isArray(rawIds)
+        ? rawIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      if (ids.length > 0) {
+        (async () => {
+          let count = 0;
+          for (const id of ids) {
+            if (await removeSingleChangeById(id)) count++;
+          }
+          const payload = await getChangesPayload();
+          return { count, ...payload };
+        })().then(p => sendResponse({ ok: true, ...p }), error => sendResponse({ ok: false, error: String(error) }));
+        return true;
+      }
       performSiteClear().then(() => {
         const url = getActiveRouteUrl();
         const routeKey = routeIdentity(url).routeKey;

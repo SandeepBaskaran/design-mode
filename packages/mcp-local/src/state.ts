@@ -143,6 +143,25 @@ class DesignModeState {
 
   deleteComment(id: string) { this.comments = this.comments.filter(c => c.id !== id); }
 
+  removeChanges(ids: string[]): number {
+    const idSet = new Set(ids);
+    const before =
+      this.styleChanges.length +
+      this.textChanges.length +
+      this.domChanges.length +
+      this.comments.length;
+    this.styleChanges = this.styleChanges.filter(c => !idSet.has(c.id));
+    this.textChanges = this.textChanges.filter(c => !idSet.has(c.id));
+    this.domChanges = this.domChanges.filter(c => !idSet.has(c.id));
+    this.comments = this.comments.filter(c => !idSet.has(c.id));
+    const after =
+      this.styleChanges.length +
+      this.textChanges.length +
+      this.domChanges.length +
+      this.comments.length;
+    return before - after;
+  }
+
   // Flip status on style/text/DOM changes (and resolved on comments) by id.
   // Omit `ids` to apply to everything. Returns how many items matched.
   setChangeStatus(status: ChangeStatus, ids?: string[]): number {

@@ -11,6 +11,8 @@ const names: Record<string, string> = {
   copy_prompt: 'dm_copy_prompt', annotate: 'dm_annotate', token_edit: 'dm_token_edit',
   computed_css: 'dm_computed_css', help: 'dm_help',
   matching_layers: 'dm_matching_layers', media: 'dm_media', setup_popup: 'dm_setup_popup', panel_state: 'dm_panel_state',
+  preset: 'dm_preset', layout_guide: 'dm_layout_guide', preview_original: 'dm_preview_original',
+  batch_apply: 'dm_batch_apply', motion_preview: 'dm_motion_preview',
 };
 for (const firefox of [false, true]) {
   test(`${firefox ? 'Firefox' : 'Chrome'}: semantic names, bounded payload, consent upgrade and revoke`, async () => {

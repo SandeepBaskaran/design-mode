@@ -126,7 +126,7 @@ const tools = [
     icon: Eraser,
     access: "Destructive",
     description:
-      "Clear the tracked session and revert its live-page edits. Ask before using it.",
+      "Clear and revert specific tracked change/comment ids, or omit ids to clear the entire session. Ask before clearing all.",
   },
 ] as const;
 

@@ -8,7 +8,7 @@ import { validateImportPayload } from './import-validation';
 
 const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('index.ts', source, ts.ScriptTarget.Latest, true);
-const functions = ['handleContentMessage', 'performFullClear', 'performSiteClear', 'dispatchCloudMessage', 'buildChangesPayload', 'getChangesPayload'].map(name => {
+const functions = ['handleContentMessage', 'performFullClear', 'performSiteClear', 'removeSingleChangeById', 'dispatchCloudMessage', 'buildChangesPayload', 'getChangesPayload'].map(name => {
   const node = ast.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === name);
   assert.ok(node, name);
   return node.getText(ast);
@@ -43,6 +43,8 @@ function fixture() {
     undoStack: [], redoStack: [], pageSessionStartedAt: 1, importInProgress: false,
     getSelectedElementId: () => null,
     getStyleChanges: () => [], getTextChanges: () => [], getDomChanges: () => [], getTokenEdits: () => [],
+    removeStyleChange: () => {}, removeTextChange: () => {}, removeDomChange: () => {},
+    getElementById: () => null, deleteComment: async (id: string) => { events.push(`delete:${id}`); durable = durable.filter((c: any) => c.id !== id); }, syncCommentDeleted: () => {},
     getChangeComponentContexts: () => ({}), getChangeReport: () => ({}),
     getPageComments: async () => { if (failRead) throw Error('read failed'); return durable; },
     persistPageComments: async (comments: any[]) => {
@@ -186,6 +188,36 @@ for (const type of ['MARK_COMMENT_RESOLVED', 'CLOUD_MARK_COMMENT_RESOLVED']) {
     }
   });
 }
+
+it('CLOUD_CLEAR_CHANGES and CLEAR_CHANGES with ids remove only matching comments and styles', async () => {
+  const f = fixture();
+  const styles = [
+    { id: 's1', elementId: 'e1', property: 'color', oldValue: 'red', newValue: 'blue' },
+    { id: 's2', elementId: 'e2', property: 'color', oldValue: 'black', newValue: 'green' },
+  ];
+  const elStyles: Record<string, any> = { e1: { color: 'blue' }, e2: { color: 'green' } };
+  f.context.getStyleChanges = () => styles;
+  f.context.removeStyleChange = (id: string) => {
+    const idx = styles.findIndex(s => s.id === id);
+    if (idx !== -1) styles.splice(idx, 1);
+  };
+  f.context.getElementById = (id: string) => elStyles[id] ? { style: elStyles[id] } : null;
+  await f.context.persistPageComments([{ id: 'c1' }, { id: 'c2' }]);
+
+  await f.cloud({ type: 'CLOUD_CLEAR_CHANGES', requestId: 'partial-cloud', payload: { ids: ['s1', 'c1'] } });
+  assert.deepEqual(f.relays[0], { id: 'partial-cloud', ok: true, count: 2 });
+  assert.equal(elStyles.e1.color, 'red');
+  assert.equal(elStyles.e2.color, 'green');
+  assert.deepEqual(styles.map(s => s.id), ['s2']);
+  assert.deepEqual(f.durable().map((c: any) => c.id), ['c2']);
+
+  const res = await f.request({ type: 'CLEAR_CHANGES', ids: ['s2'] });
+  assert.equal(res.ok, true);
+  assert.equal(res.count, 1);
+  assert.equal(elStyles.e2.color, 'black');
+  assert.equal(styles.length, 0);
+  assert.deepEqual(f.durable().map((c: any) => c.id), ['c2']);
+});
 
 it('every direct payload/comment read promise chain handles rejection', () => {
   const missing: string[] = [];

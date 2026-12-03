@@ -46,8 +46,11 @@ export function createMcpServer(
 
   server.tool(
     'clear_changes',
-    'Clear all tracked changes and comments for the current session — server state AND the live page (edits revert, comment pins disappear).',
-    async () => dispatch('clear_changes')
+    'Clear tracked changes and comments for the current session — server state AND the live page (edits revert, comment pins disappear). Pass `ids` from get_changes (`items[].id`) to clear only those addressed items, or omit `ids` to clear everything.',
+    {
+      ids: z.array(z.string()).optional().describe('Optional change or comment ids from get_changes. Omit to clear all changes and comments.'),
+    },
+    async ({ ids }) => dispatch('clear_changes', ids && ids.length > 0 ? { ids } : {})
   );
 
   server.tool(

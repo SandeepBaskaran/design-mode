@@ -114,14 +114,17 @@ export function renderSendSetupDialog(m: SendSetupModel, deps: SendSetupDeps): s
     const rejected = m.statusIssue === 'auth_token_invalid';
     title = rejected ? 'Reconnect Design Mode to your agent' : 'Connect Design Mode to your agent';
     intro = rejected
-      ? 'The server did not accept this browser’s device token, so nothing was sent. Create a new one below.'
-      : 'Send to Agent needs a one-time connection between this browser and your coding agent. Nothing was sent.';
+      ? 'The server did not accept this browser’s device token, so nothing was sent. Create a fresh anonymous token below.'
+      : 'Nothing was sent yet — your browser just needs a one-time anonymous token before your agent can read your edits.';
     body =
       (selfHosted
         ? '<label style="display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:600;color:var(--dm-text);">Server URL' +
           '<input type="text" id="dm-send-setup-cloud-url" class="dm-input" data-dm-setting="cloudUrl" value="' + esc(m.cloudUrl) + '" placeholder="https://your-server.example" style="padding:6px 8px;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:6px;color:var(--dm-text);font-size:11px;font-family:inherit;font-weight:400;"></label>'
         : '') +
-      p('Click <b>Connect</b> to create a device token. It stays in this browser. Then you’ll copy a short config into your agent.') +
+      stepList([
+        'Create an anonymous device token in this browser — no account or login needed.',
+        'Copy the one-step config we show next into Claude Code, Cursor, or Codex.',
+      ]) +
       '<button type="button" data-dm-action="mcp-cloud-register" data-dm-setup-step="connect_cloud" data-dm-setup-autofocus ' + (m.registering ? 'disabled aria-disabled="true" ' : '') + 'style="' + BTN_PRIMARY + 'align-self:flex-start;' + (m.registering ? 'opacity:.6;cursor:default;' : '') + '">' + (m.registering ? 'Connecting…' : (rejected ? 'Create a new token' : 'Connect to ' + (selfHosted ? 'server' : 'Cloud'))) + '</button>' +
       switchMode('local', 'Use a local server on this computer instead');
   } else if (step === 'start-local') {

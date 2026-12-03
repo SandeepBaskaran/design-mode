@@ -125,10 +125,27 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: 'clear_changes',
-    description: 'Clear all tracked changes and comments for the current session.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    buildRequest: () => ({ type: 'CLOUD_CLEAR_CHANGES', payload: {} }),
-    toContent: () => [{ type: 'text', text: 'All changes cleared.' }],
+    description: 'Clear tracked changes and comments for the current session (reverts edits and removes comment pins). Pass `ids` from get_changes to clear specific addressed items, or omit `ids` to clear everything.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ids: { type: 'array', items: { type: 'string' }, description: 'Optional change or comment ids from get_changes. Omit to clear all items.' },
+      },
+      additionalProperties: false,
+    },
+    buildRequest: (args) => {
+      const ids = Array.isArray(args?.ids)
+        ? args.ids.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      return { type: 'CLOUD_CLEAR_CHANGES', payload: ids.length > 0 ? { ids } : {} };
+    },
+    toContent: (reply, args) => {
+      if (Array.isArray(args?.ids) && args.ids.length > 0) {
+        const n = typeof reply?.count === 'number' ? reply.count : args.ids.length;
+        return [{ type: 'text', text: `Cleared ${n} item${n === 1 ? '' : 's'}.` }];
+      }
+      return [{ type: 'text', text: 'All changes cleared.' }];
+    },
   },
   {
     name: 'mark_comment_resolved',

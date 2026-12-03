@@ -139,7 +139,23 @@ async function waitForHandoffTool(args: Record<string, unknown>, extra?: ToolExt
   }
 }
 
-async function clearChanges(): Promise<ToolResult> {
+async function clearChanges(args: Record<string, unknown> = {}): Promise<ToolResult> {
+  const ids = Array.isArray(args.ids)
+    ? args.ids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+    : [];
+  if (ids.length > 0) {
+    const serverCount = state.removeChanges(ids);
+    if (!isExtensionConnected()) {
+      return { content: [{ type: 'text', text: `Cleared ${serverCount} item${serverCount === 1 ? '' : 's'} from server state (extension offline — the page keeps its edits until it reconnects).` }] };
+    }
+    try {
+      const res = await requestFromExtension<{ ok?: boolean; count?: number }>('CLEAR_CHANGES', { ids });
+      const count = typeof res?.count === 'number' ? res.count : serverCount;
+      return { content: [{ type: 'text', text: `Cleared ${count} item${count === 1 ? '' : 's'}.` }] };
+    } catch (e: any) {
+      return { content: [{ type: 'text', text: `Removed ${serverCount} item${serverCount === 1 ? '' : 's'} from server state, but the browser did not confirm the page clear: ${e?.message || e}` }], isError: true };
+    }
+  }
   stopFeedbackSession();
   state.clear();
   if (!isExtensionConnected()) {
@@ -256,7 +272,7 @@ export async function executeLocalTool(
     case 'get_changes': return getChanges();
     case 'apply_changes': return applyChanges(args);
     case 'set_change_status': return setChangeStatus(args);
-    case 'clear_changes': return clearChanges();
+    case 'clear_changes': return clearChanges(args);
     case 'mark_comment_resolved': return markCommentResolved(args);
     case 'get_session_summary': return getSessionSummary();
     case 'export_changes': return exportChanges(args);

@@ -876,13 +876,16 @@ function resolveTokenScopeKind(scopeSelector?: string): 'root' | 'theme' | 'comp
 }
 async function send(msg: any, operation = beginInspectorOperation()): Promise<any> {
   operation.assertCurrent();
-  const feature = msg?.silentAnalytics ? undefined : (Object.hasOwn(messageFeatures, msg?.type) ? messageFeatures[msg.type] : undefined);
+  const feature = msg?.silentAnalytics || (msg?.type === 'SP_FORCE_STATE' && !msg?.on)
+    ? undefined
+    : (Object.hasOwn(messageFeatures, msg?.type) ? messageFeatures[msg.type] : undefined);
   const styleBatch = msg?.type === 'SP_APPLY_STYLES' ? styleAnalyticsList(msg.changes) : [];
+  const forceTrigger = msg?.state === ':hover' ? 'hover' : msg?.state === ':active' ? 'press' : msg?.state === ':focus-within' ? 'focus' : undefined;
   const extra: Partial<AnalyticsEvent> =
     msg?.type === 'SP_GET_COMPUTED_CSS' ? { action: 'open' } :
     msg?.type === 'SP_SET_ROOT_VAR' ? { scope: resolveTokenScopeKind(msg.scopeSelector) } :
-    msg?.type === 'SP_APPLY_STYLE' ? styleAnalytics(msg.property) :
-    msg?.type === 'SP_APPLY_STYLES' ? (styleBatch[0] || {}) :
+    msg?.type === 'SP_APPLY_STYLE' ? { ...styleAnalytics(msg.property), ...(msg.analyticsSection ? { section: msg.analyticsSection } : {}), ...(msg.analyticsMotionTrigger ? { motion_trigger: msg.analyticsMotionTrigger } : {}) } :
+    msg?.type === 'SP_APPLY_STYLES' ? { ...(styleBatch[0] || {}), ...(msg.analyticsSection ? { section: msg.analyticsSection } : {}) } :
     msg?.type === 'SP_UPDATE_COMMENT' ? { action: 'edit' } :
     msg?.type === 'SP_SET_COMMENT_RESOLVED' ? { action: msg.resolved === false ? 'reopen' : 'resolve' } :
     msg?.type === 'SP_SET_TEXT' ? { action: 'text', category: 'text' } :
@@ -891,6 +894,12 @@ async function send(msg: any, operation = beginInspectorOperation()): Promise<an
     msg?.type === 'SP_REORDER_LAYER' ? { action: 'reorder', category: 'dom' } :
     msg?.type === 'SP_EXPORT' ? { format: msg.format, change_count_bucket: changeCountBucket(siteChangeCount()) } :
     msg?.type === 'SP_SEND_TO_AGENT' ? { mode: mcpMode, change_count_bucket: changeCountBucket(siteChangeCount()), trigger: msg.analyticsTrigger } :
+    msg?.type === 'SP_SAVE_PRESET' ? { action: 'save', section: msg.kind } :
+    msg?.type === 'SP_APPLY_PRESET' ? { action: 'apply', section: msg.preset?.kind } :
+    msg?.type === 'SP_SET_LAYOUT_GUIDES' ? { section: 'layout_guide', state: Array.isArray(msg.layers) && msg.layers.some((l: any) => l?.visible) ? 'on' : 'off' } :
+    msg?.type === 'SP_PREVIEW_ANIMATION' ? { action: 'preview', section: 'motion', motion_trigger: 'loop' } :
+    msg?.type === 'SP_REPLAY_APPEAR' ? { action: 'replay', section: 'motion', motion_trigger: 'appear' } :
+    msg?.type === 'SP_FORCE_STATE' ? { action: 'force', state: 'on', section: 'motion', ...(forceTrigger ? { motion_trigger: forceTrigger } : {}) } :
     {};
   const page_scheme = pageSchemeFromUrl(boundPageUrl);
   // One event per command, with its outcome. There is no separate "attempt"
@@ -903,9 +912,9 @@ async function send(msg: any, operation = beginInspectorOperation()): Promise<an
     if (styleBatch.length <= 1) emit({ feature, page_scheme, ...extra, ...fields });
     else for (const item of styleBatch) emit({ feature, page_scheme, ...extra, ...item, ...fields });
   };
-  // analyticsTrigger only labels the event above; it is not part of the command.
-  const wire = msg && typeof msg === 'object' && 'analyticsTrigger' in msg
-    ? (({ analyticsTrigger: _trigger, ...command }) => command)(msg)
+  // Analytics-only tags only label the event above; strip them before forwarding.
+  const wire = msg && typeof msg === 'object' && ('analyticsTrigger' in msg || 'analyticsSection' in msg || 'analyticsMotionTrigger' in msg || 'silentAnalytics' in msg)
+    ? (({ analyticsTrigger: _t, analyticsSection: _s, analyticsMotionTrigger: _m, silentAnalytics: _silent, ...command }) => command)(msg)
     : msg;
   const stamped = (myTabId != null && msg && typeof msg.type === 'string' && msg.type.startsWith('SP_'))
     ? { ...wire, targetTabId: myTabId }
@@ -1528,7 +1537,7 @@ async function applyStyle(property: string, value: string, preserveEffectSlots =
   if (motionMatch) {
     const state = MOTION_TRIGGER_STATE[motionMatch[1]];
     if (state) {
-      const res = await operation.wait(send({ type: 'SP_APPLY_STYLE', property: motionMatch[2], value, state }, operation));
+      const res = await operation.wait(send({ type: 'SP_APPLY_STYLE', property: motionMatch[2], value, state, analyticsSection: 'motion', analyticsMotionTrigger: motionMatch[1] }, operation));
       if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; render();
     }
     return;
@@ -4464,7 +4473,7 @@ function defaultLayoutGuide(): LayoutGuideLayer {
 // authoritative map (`layoutGuidesByElement`); content keeps the same
 // state for rendering and exposes it back to the panel on selection so
 // closing/reopening the panel doesn't drop the user's config.
-function dispatchLayoutGuides(elementId: string, layers: LayoutGuideLayer[], operation = beginInspectorOperation()) {
+function dispatchLayoutGuides(elementId: string, layers: LayoutGuideLayer[], operation = beginInspectorOperation(), silentAnalytics = false) {
   if (!elementId) return;
   // Stamp the selector at write time so a later restore (after page
   // reload while panel is open) can resolve the element by selector
@@ -4480,6 +4489,7 @@ function dispatchLayoutGuides(elementId: string, layers: LayoutGuideLayer[], ope
     selector: guideSelectorsByElement.get(elementId) || '',
     layers,
     sectionVisible: !layoutGuidesSectionHidden.has(elementId),
+    ...(silentAnalytics ? { silentAnalytics: true } : {}),
   }, operation));
 }
 
@@ -4490,7 +4500,7 @@ function dispatchLayoutGuides(elementId: string, layers: LayoutGuideLayer[], ope
 // document), so we just walk it and dispatch each entry.
 function restoreLayoutGuidesAfterReload(): void {
   for (const [id, layers] of layoutGuidesByElement) {
-    dispatchLayoutGuides(id, layers);
+    dispatchLayoutGuides(id, layers, undefined, true);
   }
 }
 
@@ -6023,6 +6033,7 @@ function motionInteractionsFor(elId: string): Array<{ trigger: typeof MOTION_TRI
 
 function motionInteractionSummary(verb: string, changes: StyleChange[], dur: string, timing: string): string {
   const parts = changes.map(c => motionChangeLabel(c.property).toLowerCase() + ' → ' + c.newValue);
+  if (verb === 'On appear') return 'Starts from ' + parts.join(', ') + ' · settles in ' + dur + ' ' + timing;
   return verb + ' → ' + parts.join(', ') + ' · ' + dur + ' ' + timing;
 }
 
@@ -6064,9 +6075,19 @@ function renderMotionInteractionCard(t: typeof MOTION_TRIGGERS[number], changes:
       '<button class="dm-btn" data-dm-motion-add-change="' + t.trigger + ':' + key + '" title="Animate ' + escapeAttr(p.label.toLowerCase()) + '" style="padding:3px 7px;font-size:9px;display:inline-flex;align-items:center;gap:3px;">' + icon(p.icon, 10) + escapeAttr(p.label) + '</button>')
     .join('');
 
-  const curve = '<div style="display:flex;align-items:center;gap:6px;margin-top:8px;">' +
+  const durNum = parseFloat(dur);
+  const durPresets = ['0.15s', '0.2s', '0.35s'].map(preset => {
+    const active = Math.abs(durNum - parseFloat(preset)) < 0.005;
+    return '<button type="button" class="dm-btn" data-dm-motion-duration="' + preset + '" style="padding:2px 6px;font-size:9px;' + (active ? 'background:var(--dm-accent-bg);border-color:var(--dm-accent-border);color:var(--dm-accent);' : '') + '">' + preset + '</button>';
+  }).join('');
+  const speedRow = '<div style="display:flex;align-items:center;gap:6px;margin-top:8px;">' +
+    '<span style="font-size:10px;color:var(--dm-text-muted);width:74px;flex-shrink:0;">Speed</span>' +
+    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="transitionDuration" data-dm-numeric="1" data-dm-unit="s" inputmode="decimal" value="' + escapeAttr(durNum.toString()) + '" title="Duration (seconds)" style="width:46px;flex-shrink:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:4px;"/>' +
+    '<div style="display:flex;gap:3px;flex-shrink:0;">' + durPresets + '</div>' +
+    '</div>';
+
+  const curve = '<div style="display:flex;align-items:center;gap:6px;margin-top:5px;">' +
     '<span style="font-size:10px;color:var(--dm-text-muted);width:74px;flex-shrink:0;">Curve</span>' +
-    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="transitionDuration" data-dm-numeric="1" data-dm-unit="s" inputmode="decimal" value="' + escapeAttr(parseFloat(dur).toString()) + '" title="Duration (seconds)" style="width:52px;flex-shrink:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:4px;"/>' +
     '<select class="dm-select" data-dm-prop="transitionTimingFunction" style="flex:1;min-width:0;font-size:10px;">' +
       TIMING_FUNCTION_OPTIONS.map(o => '<option value="' + o.value + '"' + (o.value === timing ? ' selected' : '') + '>' + o.label + '</option>').join('') +
     '</select>' +
@@ -6078,7 +6099,7 @@ function renderMotionInteractionCard(t: typeof MOTION_TRIGGERS[number], changes:
     motionCardHeader(t.icon, t.verb, t.trigger, { forced: isForced, preview: true }) +
     changes.map(changeRow).join('') +
     (chips ? '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;">' + chips + '</div>' : '') +
-    curve + summary,
+    speedRow + curve + summary,
     isForced,
   );
 }
@@ -6143,18 +6164,25 @@ function renderMotionInteractions(s: Record<string, string>, elId: string): stri
   const used = new Set<string>(interactions.map(i => i.trigger.trigger));
   if (loopSet) used.add('loop');
   if (scrollSet) used.add('scroll');
-  const addDefs: Array<{ trigger: string; label: string; icon: keyof typeof icons }> = [
-    ...MOTION_TRIGGERS.map(t => ({ trigger: t.trigger, label: t.label, icon: t.icon })),
+  const interactDefs = MOTION_TRIGGERS.map(t => ({ trigger: t.trigger, label: t.label, icon: t.icon })).filter(t => !used.has(t.trigger));
+  const timelineItems: Array<{ trigger: string; label: string; icon: keyof typeof icons }> = [
     { trigger: 'loop', label: 'Loop', icon: 'activity' },
     { trigger: 'scroll', label: 'Scroll', icon: 'arrowUpDown' },
   ];
-  const addChips = addDefs.filter(t => !used.has(t.trigger)).map(t =>
-    '<button class="dm-btn" data-dm-motion-add-trigger="' + t.trigger + '" title="Animate ' + t.label + '" style="padding:4px 8px;font-size:10px;display:inline-flex;align-items:center;gap:4px;">' + icon(t.icon, 11) + t.label + '</button>').join('');
+  const timelineDefs = timelineItems.filter(t => !used.has(t.trigger));
+  const renderChip = (t: { trigger: string; label: string; icon: keyof typeof icons }) =>
+    '<button class="dm-btn" data-dm-motion-add-trigger="' + t.trigger + '" title="Animate ' + t.label + '" style="padding:4px 8px;font-size:10px;display:inline-flex;align-items:center;gap:4px;">' + icon(t.icon, 11) + t.label + '</button>';
   const anyCard = cards || timelineCards;
-  const addRow = addChips
-    ? '<div style="display:flex;flex-wrap:wrap;gap:5px;' + (anyCard ? 'margin-top:2px;' : '') + '">' +
-      '<span style="font-size:10px;color:var(--dm-text-dim);align-self:center;margin-right:2px;">When:</span>' + addChips + '</div>'
-    : '';
+  const rows: string[] = [];
+  if (interactDefs.length) {
+    rows.push('<div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;' + (anyCard ? 'margin-top:2px;' : '') + '">' +
+      '<span style="font-size:10px;color:var(--dm-text-dim);min-width:50px;">Interact</span>' + interactDefs.map(renderChip).join('') + '</div>');
+  }
+  if (timelineDefs.length) {
+    rows.push('<div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;' + (anyCard || interactDefs.length ? 'margin-top:5px;' : '') + '">' +
+      '<span style="font-size:10px;color:var(--dm-text-dim);min-width:50px;">Timeline</span>' + timelineDefs.map(renderChip).join('') + '</div>');
+  }
+  const addRow = rows.join('');
   return cards + timelineCards + addRow;
 }
 
@@ -12870,6 +12898,13 @@ function setupDelegation() {
           runInspectorAction(applyStyle('__motion_' + trig + '__' + c.property, '', undefined, operation));
         }
       }
+      return;
+    }
+    const motionDurBtn = target.closest<HTMLElement>('[data-dm-motion-duration]');
+    if (motionDurBtn) {
+      e.stopPropagation();
+      const dur = motionDurBtn.dataset.dmMotionDuration!;
+      runInspectorAction(applyStyle('transitionDuration', dur, undefined, operation));
       return;
     }
     // Preview. Hover/press/focus force the `.dm-force-*` class so the real

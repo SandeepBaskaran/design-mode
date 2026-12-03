@@ -41,9 +41,9 @@ privacy terms.
           <code>storage.local</code>
         </th>
         <td>
-          Interface preferences, including Chrome launch and floating-window
-          preferences, shortcuts, comments, MCP mode, relay URL and the
-          plaintext Cloud credential
+          Interface preferences, installation analytics ID (<code>dm-analytics-distinct-id</code>),
+          including Chrome launch and floating-window preferences, shortcuts,
+          comments, MCP mode, relay URL and the plaintext Cloud credential
         </td>
         <td>Until you clear it or uninstall the extension</td>
       </tr>
@@ -127,7 +127,9 @@ Design Mode is free and MIT-licensed, with no paid version of the extension. Rel
 
 <AnalyticsPayloadDiagram />
 
-Events use PostHog person profiles (`$process_person_profile: true`), IP-based GeoIP enrichment (`$geoip_disable: false`), and schema version 6. Unclassified failures emit only `Unexpected operation failure` with no runtime error text, stacks, or selectors. This source does not verify the receiver's retention, deletion or billing settings. The marketing site is a separate project and is not included in these extension events.
+Events use PostHog person profiles (`$process_person_profile: true`), IP-based GeoIP enrichment (`$geoip_disable: false`), and schema version 6 (including bounded panel sections, motion trigger kinds, presets, and layout-guide usage — never CSS values, DOM text, selectors, or screenshots). Unclassified failures emit only `Unexpected operation failure` with no runtime error text, stacks, or selectors. This source does not verify the receiver's retention, deletion or billing settings. The marketing site is a separate project and is not included in these extension events.
+
+When configured with `POSTHOG_PROJECT_TOKEN`, the Cloud MCP relay (`packages/mcp-cloud`) and, strictly on an opt-in basis via environment variable, the Local MCP server (`packages/mcp-local`) also send scrubbed MCP protocol metrics (`$mcp_initialize`, `$mcp_tools_list`, `$mcp_tool_call` tool name, latency, status flag, and anonymous `tenantId` or random session UUID) to PostHog (`us.i.posthog.com`) with all tool parameters, response bodies, error strings, selectors, edits, comments, screenshots, and tokens stripped before transmission. `@designmode-app/cli` sends no telemetry.
 
 ## What designmode.app collects
 

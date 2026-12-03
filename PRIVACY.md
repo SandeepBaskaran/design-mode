@@ -24,9 +24,9 @@ Editor data and preferences live on **your machine**, in the browser's extension
 
 | Storage area              | What's there                                                                        | Lifetime                       |
 | ------------------------- | ----------------------------------------------------------------------------------- | ------------------------------ |
-| `chrome.storage.local`    | UI preferences and installation analytics ID: `dm-analytics-distinct-id` (persistent random UUID for usage analytics), `dm-theme`, `dm-color-format`, `dm-capture-mode`, active Tokens-panel tab (`dm-tokens-tab`), inspector overlay colours (`dm-inspector-hover-color`, `dm-inspector-select-color`, `dm-overlay-margin-color`, `dm-overlay-padding-color`), contrast-checker settings (`dm-a11y-category`, `dm-a11y-level`), nudge-amount (`dm-nudge-amount`), page-cursor toggle (`dm-custom-cursor`), Chrome launch surface (`dm-launch-surface`: `side-panel` / `floating` / `picture-in-picture`), pop-out window bounds (`dm-popout-bounds`), pinned PiP window size + support flag (`dm-pip-size`, `dm-pip-unsupported`) | Until you uninstall the ext.   |
+| `chrome.storage.local`    | UI preferences, comments & MCP config: `dm-analytics-distinct-id` (persistent random UUID for usage analytics), `dm-comments`, `dm-comment-owners`, `dm-mcp-mode`, `dm-cloud-url`, `dm-mcp-token` (when paired in Cloud/Self-hosted mode), `dm-theme`, `dm-color-format`, `dm-capture-mode`, active Tokens-panel tab (`dm-tokens-tab`), inspector overlay colours (`dm-inspector-hover-color`, `dm-inspector-select-color`, `dm-overlay-margin-color`, `dm-overlay-padding-color`), contrast-checker settings (`dm-a11y-category`, `dm-a11y-level`), nudge-amount (`dm-nudge-amount`), page-cursor toggle (`dm-custom-cursor`), Chrome launch surface (`dm-launch-surface`: `side-panel` / `floating` / `picture-in-picture`), pop-out window bounds (`dm-popout-bounds`), pinned PiP window size + support flag (`dm-pip-size`, `dm-pip-unsupported`); also stores per-URL change sessions as a capability-based fallback when `storage.session` is unavailable | Until you clear or uninstall |
 | `chrome.storage.sync`     | User-saved presets you opt to sync across devices                                   | Synced via your browser's sync account (Chrome Sync / Firefox Sync) |
-| `chrome.storage.session`  | Per-page edit sessions (style/text/DOM changes), keyed by `origin + path + search`  | Until tab/browser closes       |
+| `chrome.storage.session`  | Per-page edit sessions (style/text/DOM changes), keyed by `origin + path + search`, when supported by the browser | Until tab/browser closes       |
 
 Site-wide change review reads saved routes only for the current exact origin
 (scheme, host and port). Edits remain route-specific, and route grouping uses
@@ -83,7 +83,9 @@ Local browser operations:
 
 - A token-authenticated WebSocket connection to `ws://127.0.0.1:9960` (or the
   Local port you configure) if you've opted in by starting the companion MCP
-  server (`npm start`). The server runs on your machine; nothing is uploaded.
+  server (`npm start --prefix packages/mcp-local`). The server runs on your
+  machine; unless you explicitly opt in to MCP analytics by setting
+  `POSTHOG_PROJECT_TOKEN` in its environment, nothing is uploaded.
 - `chrome.tabs.captureVisibleTab` for screenshots — captured locally, never
   uploaded. The capture-mode setting (clipboard / download / both) controls
   what happens to the PNG.
@@ -190,8 +192,23 @@ or run this release; existing settings are not reset.
 No account, project, retention settings or billing plan is provisioned by this
 code. This source does not verify the receiver's retention, deletion, region or
 billing settings. See [analytics activation and verification](packages/extension/ANALYTICS.md).
-MCP servers and CLI do not emit analytics. There is no remote update channel beyond
-the standard Chrome Web Store / addons.mozilla.org mechanisms.
+The Agent CLI (`@designmode-app/cli`) emits no analytics.
+
+### MCP server telemetry
+
+When configured with `POSTHOG_PROJECT_TOKEN`, the Cloud MCP relay (`packages/mcp-cloud`)
+and, by explicit opt-in only, the Local MCP server (`packages/mcp-local`) send
+bounded MCP protocol telemetry (`$mcp_initialize`, `$mcp_tools_list`, and
+`$mcp_tool_call`, including tool name, latency in milliseconds, success/error
+status, and anonymous `distinct_id`: `tenantId` on Cloud or a random process
+UUID on Local) to PostHog (`https://us.i.posthog.com`, project `629592`).
+Tool parameters, tool response payloads, raw exception/error messages, page
+URLs, selectors, CSS/DOM/text edits, comments, screenshots, and bearer tokens
+are scrubbed before sending and are never transmitted. `@designmode-app/cli` does
+not emit telemetry, and `mcp-local` makes zero analytics requests unless
+`POSTHOG_PROJECT_TOKEN` is explicitly set in its environment. There is no remote
+extension update channel beyond the standard Chrome Web Store / addons.mozilla.org
+mechanisms.
 
 ## Agent CLI
 
