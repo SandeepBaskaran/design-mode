@@ -54,6 +54,7 @@ export function startRegionDraw(complete: (region: Region | null) => void) {
   onComplete = complete;
 
   overlay = document.createElement('div');
+  overlay.dataset.dmUi = '1';
   Object.assign(overlay.style, {
     position: 'fixed', inset: '0', zIndex: String(Z_INDEX.DRAWING_CANVAS),
     cursor: 'crosshair', background: 'rgba(0,0,0,0.04)',

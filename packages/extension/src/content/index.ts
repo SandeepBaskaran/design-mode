@@ -528,18 +528,24 @@ function onElementSelected(info: ElementInfo) {
   const el = getElementById(info.id);
   const extra: any = {};
   if (el) {
-    const source = getSourceLocation(el);
-    if (source) {
-      extra.sourceLocation = source;
-      extra.componentHierarchy = getComponentHierarchy(el).map(c => c.name);
-    }
+    try {
+      const source = getSourceLocation(el);
+      if (source) {
+        extra.sourceLocation = source;
+        extra.componentHierarchy = getComponentHierarchy(el).map(c => c.name);
+      }
+    } catch {}
   }
   clearForceStateClasses();
   let pageStates = pageStatesSummary(emptyInspectedStates());
   if (el) {
-    const inspected = inspectElementStates(el);
-    pageStates = pageStatesSummary(inspected);
-    setPageStateForceCss(buildForceStateCss(info.id, inspected));
+    try {
+      const inspected = inspectElementStates(el);
+      pageStates = pageStatesSummary(inspected);
+      setPageStateForceCss(buildForceStateCss(info.id, inspected));
+    } catch {
+      clearPageStateForceCss();
+    }
   } else {
     clearPageStateForceCss();
   }
@@ -681,7 +687,7 @@ function ensureActiveRoute(): Promise<void> {
     if (!pending.saved) return;
     const hasEdits = pending.saved.styleChanges.length || pending.saved.textChanges.length || pending.saved.domChanges.length;
     const fresh = hasEdits ? routeTargetsAreFresh(pending.saved, outgoing)
-      : Array.from(document.body.querySelectorAll('*')).some(el => !outgoing.has(el) && !el.closest('[id^="dm-"]'));
+      : Array.from(document.body?.querySelectorAll('*') || []).some(el => !outgoing.has(el) && !el.closest('[id^="dm-"]'));
     if (!fresh) return;
     stop();
     // No await between checking node identities and the destructive replay.
@@ -693,8 +699,18 @@ function ensureActiveRoute(): Promise<void> {
   };
   const observer = new MutationObserver(attempt);
   observer.observe(document.documentElement, { childList: true, subtree: true });
-  // Timeout abandons replay, never treats the outgoing DOM as ready.
-  const timeout = setTimeout(stop, 30_000);
+  // Timeout abandons replay; if the destination route had no saved edits and
+  // mutated DOM in place, restore live inspection so SPA navigations don't
+  // stay locked until tab reload.
+  const timeout = setTimeout(() => {
+    stop();
+    const hasEdits = !!(pending.saved && (pending.saved.styleChanges.length || pending.saved.textChanges.length || pending.saved.domChanges.length));
+    if (!hasEdits && dmIsActiveInstance() && url === routeIdentity(location.href).url && generation === getRouteGeneration()) {
+      if (pendingRouteReplay === pending) pendingRouteReplay = null;
+      resumeRouteEditing();
+      notifyPanel('STATE_UPDATE', getFullState());
+    }
+  }, 30_000);
   cancelRouteReplay = stop;
   routeTransition = (async () => {
     pending.saved = await loadSession() || { styleChanges: [], textChanges: [], domChanges: [] };

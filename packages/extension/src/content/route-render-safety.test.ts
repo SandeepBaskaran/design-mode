@@ -31,7 +31,7 @@ function harness() {
     structuredClone,
     setRouteEditGuard: (guard: () => boolean) => { editable = guard; },
     canEditRoute: () => editable(),
-    disableInspect() {}, disableMultiSelect() {}, disableShortcuts() {}, teardownMeasureGuides() {}, cancelRegionDraw() {},
+    disableInspect() {}, enableInspect() {}, disableMultiSelect() {}, disableShortcuts() {}, enableShortcuts() {}, teardownMeasureGuides() {}, resetMeasureTeardown() {}, cancelRegionDraw() {}, getFullState: () => ({}),
     location: { href: 'https://example.com/b' }, window: {}, on: false,
     document: { documentElement: {}, querySelectorAll: (s: string) => s === '*' ? [...nodes.values()].flat() : nodes.get(s) || [] },
     routeIdentity: (url: string) => ({ url, routeKey: new URL(url).pathname }),
@@ -101,6 +101,17 @@ test('no-mutation timeout abandons replay and retains saved data for GET_CHANGES
   h.replace(); h.mutate();
   assert.equal(h.applied, 0);
   assert.equal((await h.context.getChangesPayload()).textChanges.length, 1);
+  assert.equal(h.context.canEditRoute(), false);
+});
+
+test('no-mutation timeout on clean SPA route restores inspect without requiring tab reload', async () => {
+  const h = harness();
+  h.context.loadSession = async () => ({ styleChanges: [], textChanges: [], domChanges: [] });
+  await h.context.ensureActiveRoute();
+  assert.equal(h.context.canEditRoute(), false);
+  h.expire();
+  assert.equal(h.disconnected, true);
+  assert.equal(h.context.canEditRoute(), true);
 });
 
 test('navigation and clear generations invalidate pending replay', async () => {

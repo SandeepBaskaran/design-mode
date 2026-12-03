@@ -98,52 +98,81 @@ export function buildElementInfo(el: HTMLElement, skipTokens = false): ElementIn
   // destroy the tail. Cap is now 100 KB, which covers the longest
   // realistic editable text without making browser.runtime messages
   // unreasonably big.
-  const innerHTML = el.innerHTML.length > 100_000
-    ? el.innerHTML.slice(0, 100_000)
-    : el.innerHTML;
+  const rawInner = el.innerHTML || '';
+  const innerHTML = rawInner.length > 100_000 ? rawInner.slice(0, 100_000) : rawInner;
   const parent = el.parentElement;
   const pcs = parent ? window.getComputedStyle(parent) : null;
   const computedStyles = getComputedStyleSubset(el);
-  const sizing = skipTokens
-    ? { width: unknownDimension(computedStyles.width), height: unknownDimension(computedStyles.height) }
-    : inspectAuthoredSizing(el);
+  let sizing: { width: AuthoredDimension; height: AuthoredDimension };
+  try {
+    sizing = skipTokens
+      ? { width: unknownDimension(computedStyles.width), height: unknownDimension(computedStyles.height) }
+      : inspectAuthoredSizing(el);
+  } catch {
+    sizing = { width: unknownDimension(computedStyles.width), height: unknownDimension(computedStyles.height) };
+  }
+  let styleTokens: Record<string, PropToken> = {};
+  if (!skipTokens) {
+    try { styleTokens = getAuthoredVarsForElement(el); } catch {}
+  }
+  let shadowVars: Record<string, ShadowVarInfo> = {};
+  if (!skipTokens) {
+    try { shadowVars = getAuthoredShadowVars(el); } catch {}
+  }
+  let childGap: { col: number | null; row: number | null } = { col: null, row: null };
+  if (!skipTokens) {
+    try { childGap = measureChildGap(el); } catch {}
+  }
+  let directText = false;
+  try { directText = hasDirectText(el); } catch {}
+  let selector = el.tagName.toLowerCase();
+  try { selector = generateSelector(el); } catch {}
   return {
     id, tagName: el.tagName.toLowerCase(),
     className: typeof el.className === 'string' ? el.className : '',
     elementId: el.id || '', breadcrumbs: getBreadcrumbs(el),
     computedStyles,
-    styleTokens: skipTokens ? {} : getAuthoredVarsForElement(el),
-    shadowVars: skipTokens ? {} : getAuthoredShadowVars(el),
+    styleTokens,
+    shadowVars,
     rect: getElementRect(el),
     textContent: el.textContent?.slice(0, 500) || null,
     innerHTML,
-    hasDirectText: hasDirectText(el),
-    attributes: attrs, selector: generateSelector(el),
+    hasDirectText: directText,
+    attributes: attrs, selector,
     iconInfo: detectIconInfo(el),
     parentDisplay: pcs?.display || '',
     parentFlexDirection: pcs?.flexDirection || '',
     parentJustifyContent: pcs?.justifyContent || '',
     parentAlignItems: pcs?.alignItems || '',
     parentGap: pcs?.gap || '',
-    childGap: skipTokens ? { col: null, row: null } : measureChildGap(el),
+    childGap,
     authoredWidth: sizing.width,
     authoredHeight: sizing.height,
   };
 }
 
+const DM_UI_SELECTOR = [
+  '#dm-hover', '#dm-select', '#dm-dim-label',
+  '#dm-hover-margin', '#dm-hover-padding', '#dm-select-margin', '#dm-select-padding',
+  '#dm-axis-guides', '#dm-distance', '#dm-resize-dots', '#dm-toolbar', '#dm-computed-layout',
+  '.dm-multi-overlay', '.dm-comment-pin', '.dm-comment-region', '.dm-hover-pill', '[data-dm-ui="1"]',
+].join(',');
+
+function eventElement(target: EventTarget | null): HTMLElement | null {
+  if (!target) return null;
+  if (target instanceof Element) return target as HTMLElement;
+  return (target as Node).parentElement as HTMLElement | null;
+}
+
 function isDMElement(el: HTMLElement): boolean {
-  // Any Design Mode UI is transparent to the inspector: the hover/select/dim
-  // overlays, the axis-guide / distance / resize-dot layers (all `dm-*` ids),
-  // the panel, the toolbar, and comment pins. Without this, hovering a resize
-  // dot would draw hover outlines + distance pills on our own browser.
-  return isOverlayElement(el) ||
-    !!el.closest?.('[id^="dm-"]') ||
-    !!el.closest?.('.dm-comment-pin');
+  // Match only Design Mode's own injected overlays/UI — not arbitrary page
+  // elements whose authored `id` happens to start with `dm-`.
+  return isOverlayElement(el) || !!el.closest?.(DM_UI_SELECTOR);
 }
 
 function handleMouseOver(e: MouseEvent) {
   if (isResizing()) return;
-  const t = e.target as HTMLElement;
+  const t = eventElement(e.target);
   if (!t || isDMElement(t)) return;
   showHover(t);
 
@@ -208,14 +237,14 @@ function handleMouseOut() {
 // drag — armMoveDrag waits for a 3 px movement before committing, so a
 // plain click on the same element still falls through to handleClick.
 function handleMouseDown(e: MouseEvent) {
-  const t = e.target as HTMLElement;
+  const t = eventElement(e.target);
   if (!t || isDMElement(t)) return;
   e.preventDefault();
   if (e.shiftKey) {
     window.getSelection()?.removeAllRanges();
     // Selected members may still cross the drag threshold for axis locking.
   }
-  const tId = t.dataset.dmId;
+  const tId = t.getAttribute?.('data-dm-id') || '';
   if (!tId) return;
   if (isMultiSelectActive() && getSelectedIds().includes(tId)) {
     const members = getSelectedIds()
@@ -228,7 +257,7 @@ function handleMouseDown(e: MouseEvent) {
 }
 
 function handleClick(e: MouseEvent) {
-  const t = e.target as HTMLElement;
+  const t = eventElement(e.target);
   if (!t || isDMElement(t)) return;
   e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
   // Cancel any pending hover info — selection takes precedence

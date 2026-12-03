@@ -7478,13 +7478,12 @@ function renderDesignTab(): string {
     if (!pageContextInflight) {
       pageContextInflight = true;
       runInspectorAction(send({ type: 'SP_INSPECT_PAGE' }).then(r => {
-        pageContextInflight = false;
         if (r?.payload && !info && !hoverInfo) {
           info = r.payload;
           hydrateLayoutGuidesFromPayload(info);
           render();
         }
-      }));
+      }).finally(() => { pageContextInflight = false; }));
     }
     return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:300px;color:var(--dm-text-dim);text-align:center;padding:40px;"><div style="margin-bottom:12px;color:var(--dm-text-dimmer);">' + icon('crosshair', 32) + '</div><div style="font-size:12px;font-weight:500;color:var(--dm-text-muted);">Loading page context…</div><div style="font-size:11px;margin-top:4px;color:var(--dm-text-dim);">Hover any element to focus on it.</div></div>';
   }

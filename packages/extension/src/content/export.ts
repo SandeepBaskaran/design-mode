@@ -33,7 +33,8 @@ export function exportElementCSS(elementId: string): string {
       decls.push(`  ${toKebab(prop)}: ${val};`);
     }
   }
-  return `/* Element: ${el.tagName.toLowerCase()}${el.className ? '.' + el.className.split(' ')[0] : ''} */\n{\n${decls.join('\n')}\n}`;
+  const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/)[0] : '';
+  return `/* Element: ${el.tagName.toLowerCase()}${cls} */\n{\n${decls.join('\n')}\n}`;
 }
 
 export function exportPageCSS(changes: StyleChange[]): string {

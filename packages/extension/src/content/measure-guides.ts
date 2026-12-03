@@ -518,6 +518,7 @@ export function armMoveDrag(anchor: HTMLElement, members: HTMLElement[], preview
       window.removeEventListener('click', suppress, true);
     };
     window.addEventListener('click', suppress, true);
+    setTimeout(() => window.removeEventListener('click', suppress, true), 0);
   };
   document.addEventListener('mousemove', onMove, true);
   document.addEventListener('mouseup', onUp, true);
