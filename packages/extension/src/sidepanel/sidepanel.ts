@@ -36,7 +36,7 @@ import { changeGroupIsStale } from './change-staleness';
 import { createInspectorOperation, InspectorOperationCancelled, runInspectorAction, type InspectorOperation } from './inspector-operation';
 import { componentGroup, groupByComponent, type ComponentContext } from '../component-group';
 import { parseFeedbackSession, type FeedbackSessionView } from './feedback-view';
-import { configureShortcutStorage, enableShortcuts, loadShortcuts, registerShortcut } from '../content/keyboard-shortcuts';
+import { configureShortcutStorage, enableShortcuts, getShortcuts, loadShortcuts, registerShortcut } from '../content/keyboard-shortcuts';
 import { shouldSuppressShortcut } from '../content/shortcut-binding';
 import { diffWords } from './word-diff';
 import { writeScreenshotClipboard } from './screenshot-clipboard';
@@ -7047,22 +7047,22 @@ function renderActionRow(): string {
   const inspectTitle = commentMode ? 'Inspection paused while commenting' : inspecting ? 'Stop inspecting' : 'Start inspecting';
   const inspectStyle = bs(undefined, true) + (inspecting ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '');
   return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:3px;padding:6px 12px;border-bottom:1px solid var(--dm-separator);flex-shrink:0;">' +
-    '<button type="button" data-dm-action="toggle-inspect" title="' + inspectTitle + '" aria-label="Inspect" aria-pressed="' + inspecting + '"' + (commentMode ? ' disabled' : '') + ' style="' + inspectStyle + '">' + icon('crosshair', 14) + '</button>' +
+    '<button type="button" data-dm-action="toggle-inspect" data-dm-tip-action="toggle-inspect" title="' + inspectTitle + '" aria-label="Inspect" aria-pressed="' + inspecting + '"' + (commentMode ? ' disabled' : '') + ' style="' + inspectStyle + '">' + icon('crosshair', 14) + '</button>' +
     '<button data-dm-action="select-parent" title="Parent" style="' + bs() + '">' + icon('arrowUp', 14) + '</button>' +
     '<button data-dm-action="select-child" title="Child" style="' + bs() + '">' + icon('arrowDown', 14) + '</button>' +
     // Spacer + the spacer before Undo flank the middle cluster, centering it as
     // the panel widens (Parent/Child pinned left, Undo/Redo pinned right).
     '<div style="flex:1;"></div>' +
     '<button data-dm-action="duplicate" title="Duplicate" style="' + bs() + '">' + icon('copy', 14) + '</button>' +
-    '<button data-dm-action="delete" title="Remove" style="' + bs('var(--dm-danger)') + '">' + icon('trash', 14) + '</button>' +
-    '<button data-dm-action="comment" title="Comment" style="' + bs() + '">' + icon('messageSquare', 14) + '</button>' +
-    '<button data-dm-action="region-comment" title="Annotate" style="' + bs(undefined, true) + ';' + (awaitingRegionDraw ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '') + '">' + icon('squareDashedMousePointer', 14) + '</button>' +
-    '<button data-dm-action="screenshot" title="Screenshot" style="' + bs(undefined, true) + '">' + icon('camera', 14) + '</button>' +
+    '<button data-dm-action="delete" data-dm-tip-action="delete-element" title="Delete" aria-label="Delete" style="' + bs('var(--dm-danger)') + '">' + icon('trash', 14) + '</button>' +
+    '<button data-dm-action="comment" data-dm-tip-action="add-annotation" title="Comment" style="' + bs() + '">' + icon('messageSquare', 14) + '</button>' +
+    '<button data-dm-action="region-comment" data-dm-tip-action="region-comment" title="Annotate" style="' + bs(undefined, true) + ';' + (awaitingRegionDraw ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '') + '">' + icon('squareDashedMousePointer', 14) + '</button>' +
+    '<button data-dm-action="screenshot" data-dm-tip-action="screenshot" title="Screenshot" style="' + bs(undefined, true) + '">' + icon('camera', 14) + '</button>' +
     '<div style="width:1px;height:16px;background:var(--dm-separator-strong);margin:0 2px;"></div>' +
     '<button data-dm-action="open-tokens" title="Design system" style="' + bs(undefined, true) + ';' + (tokensOpen ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '') + '">' + icon('swatchBook', 14) + '</button>' +
     '<div style="flex:1;"></div>' +
-    '<button data-dm-action="undo" title="Undo (Ctrl+Z)" style="' + bs(undefined, true) + '">' + icon('undo', 14) + '</button>' +
-    '<button data-dm-action="redo" title="Redo (Ctrl+Shift+Z)" style="' + bs(undefined, true) + ';transform:scaleX(-1);">' + icon('undo', 14) + '</button></div>';
+    '<button data-dm-action="undo" data-dm-tip-action="undo" title="Undo" aria-label="Undo" style="' + bs(undefined, true) + '">' + icon('undo', 14) + '</button>' +
+    '<button data-dm-action="redo" data-dm-tip-action="redo" title="Redo" aria-label="Redo" style="' + bs(undefined, true) + ';transform:scaleX(-1);">' + icon('undo', 14) + '</button></div>';
 }
 
 function renderCommentCard(): string {
@@ -7083,16 +7083,16 @@ function renderCommentCard(): string {
 }
 
 function renderTabs(): string {
-  const tabs: { key: Tab; label: string; iconName: keyof typeof icons; badge?: number }[] = [
-    { key: 'layers', label: 'Layers', iconName: 'layers' },
-    { key: 'design', label: 'Design', iconName: 'sliders' },
-    { key: 'changes', label: 'Changes', iconName: 'sparkles', badge: siteChangeCount() },
+  const tabs: { key: Tab; label: string; iconName: keyof typeof icons; shortcutAction: string; badge?: number }[] = [
+    { key: 'layers', label: 'Layers', iconName: 'layers', shortcutAction: 'tab-layers' },
+    { key: 'design', label: 'Design', iconName: 'sliders', shortcutAction: 'tab-design' },
+    { key: 'changes', label: 'Changes', iconName: 'sparkles', shortcutAction: 'tab-changes', badge: siteChangeCount() },
   ];
   return '<div style="display:flex;padding:4px 12px;gap:2px;border-bottom:1px solid var(--dm-separator);flex-shrink:0;">' +
     tabs.map(tt => {
       const a = tt.key === tab;
       const badgeHtml = tt.badge && tt.badge > 0 ? ' <span style="font-size:8px;background:var(--dm-success-bg);color:var(--dm-success);border-radius:8px;padding:1px 4px;">' + tt.badge + '</span>' : '';
-      return '<button role="tab" aria-selected="' + a + '" data-dm-tab="' + tt.key + '" style="flex:1;padding:5px 2px;background:' + (a ? 'var(--dm-bg-active)' : 'transparent') + ';border:none;border-radius:5px;color:' + (a ? 'var(--dm-text)' : 'var(--dm-text-muted)') + ';cursor:pointer;font-size:10px;font-weight:' + (a ? '600' : '400') + ';font-family:inherit;display:flex;align-items:center;justify-content:center;gap:3px;">' + icon(tt.iconName, 11) + ' ' + tt.label + badgeHtml + '</button>';
+      return '<button role="tab" aria-selected="' + a + '" data-dm-tab="' + tt.key + '" data-dm-tip="' + tt.label + '" data-dm-tip-action="' + tt.shortcutAction + '" style="flex:1;padding:5px 2px;background:' + (a ? 'var(--dm-bg-active)' : 'transparent') + ';border:none;border-radius:5px;color:' + (a ? 'var(--dm-text)' : 'var(--dm-text-muted)') + ';cursor:pointer;font-size:10px;font-weight:' + (a ? '600' : '400') + ';font-family:inherit;display:flex;align-items:center;justify-content:center;gap:3px;">' + icon(tt.iconName, 11) + ' ' + tt.label + badgeHtml + '</button>';
     }).join('') + '</div>';
 }
 
@@ -7903,7 +7903,7 @@ function renderDesignTab(): string {
   const effectsActionsHtml = effectsAddMenuTrigger(effectsMenuOpen);
   // Freeze toggle lives in the Motion section header (moved out of the action
   // row). Page-wide: pauses every animation / transition / video on the page.
-  const freezeBtn = '<button class="dm-section-action" data-dm-action="toggle-freeze" data-active="' + (animationsFrozen ? 'true' : 'false') + '" title="' + (animationsFrozen ? 'Resume all motion on the page' : 'Pause every animation, transition and video on the page') + '">' + icon(animationsFrozen ? 'circlePlay' : 'circlePause', 12) + '</button>';
+  const freezeBtn = '<button class="dm-section-action" data-dm-action="toggle-freeze" data-dm-tip-action="freeze-animations" title="' + (animationsFrozen ? 'Resume motion' : 'Pause motion') + '" aria-label="' + (animationsFrozen ? 'Resume all motion on the page' : 'Pause every animation, transition and video on the page') + '" data-active="' + (animationsFrozen ? 'true' : 'false') + '">' + icon(animationsFrozen ? 'circlePlay' : 'circlePause', 12) + '</button>';
   const motionActionsHtml = freezeBtn + advancedToggleBtn('motion', !!advancedOpen.motion) + motionAddMenuTrigger(motionMenuOpen);
 
   // Position content \u2014 laid out on a 12-col grid:
@@ -10015,17 +10015,33 @@ const IS_MAC = /mac/i.test(
   (navigator as any).userAgentData?.platform || navigator.platform || navigator.userAgent || ''
 );
 
-// Format one shortcut's modifiers + key as a row of <kbd> chips.
-function shortcutChips(sc: { key: string; modifiers: readonly string[] }): string {
-  const modLabel: Record<string, string> = IS_MAC
-    ? { alt: '⌥', ctrl: '⌘', meta: '⌘', shift: '⇧' }
-    : { alt: 'Alt', ctrl: 'Ctrl', meta: '⌘', shift: 'Shift' };
-  const keyLabel: Record<string, string> = { Escape: 'Esc', Delete: 'Del', ArrowUp: '↑', ArrowDown: '↓', Enter: 'Enter' };
-  const parts = [...(sc.modifiers || []).map(m => modLabel[m] || m), keyLabel[sc.key] || sc.key.toUpperCase()];
-  const kbd = 'display:inline-flex;align-items:center;min-width:18px;height:20px;padding:0 6px;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-bottom-width:2px;border-radius:4px;font-size:10px;font-weight:600;font-family:inherit;color:var(--dm-text);justify-content:center;';
-  // Mac uses glyphs with no separator (⌘⇧Z); other platforms join with "+".
-  const sep = IS_MAC ? '<span style="display:inline-block;width:2px;"></span>' : '<span style="color:var(--dm-text-dim);font-size:9px;margin:0 1px;">+</span>';
-  return parts.map(p => '<kbd style="' + kbd + '">' + escapeAttr(p) + '</kbd>').join(sep);
+// Format one shortcut's modifiers + key as a row of <kbd> chips using Lucide keycap icons.
+function shortcutKeycap(contentHtml: string, compact: boolean): string {
+  const kbd = compact
+    ? 'display:inline-flex;align-items:center;justify-content:center;min-width:15px;height:16px;padding:0 4px;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:3px;font-size:9px;font-weight:600;font-family:inherit;color:var(--dm-text);line-height:1;'
+    : 'display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:20px;padding:0 6px;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-bottom-width:2px;border-radius:4px;font-size:10px;font-weight:600;font-family:inherit;color:var(--dm-text);line-height:1;';
+  return '<kbd style="' + kbd + '">' + contentHtml + '</kbd>';
+}
+
+function shortcutChips(sc: { key: string; modifiers: readonly string[] }, compact = false): string {
+  const icoSize = compact ? 10 : 11;
+  const modPart = (m: string): string => {
+    if (m === 'meta' || (m === 'ctrl' && IS_MAC)) return icon('command', icoSize);
+    if (m === 'ctrl') return 'Ctrl';
+    if (m === 'alt') return IS_MAC ? icon('option', icoSize) : 'Alt';
+    if (m === 'shift') return IS_MAC ? icon('arrowBigUp', icoSize) : 'Shift';
+    return escapeAttr(m);
+  };
+  const keyLabel: Record<string, string> = { Escape: 'Esc', ArrowUp: '↑', ArrowDown: '↓', Enter: 'Enter' };
+  const keyPart = (key: string): string => {
+    if (key === 'Delete') return IS_MAC ? icon('deleteKey', icoSize + 1) : icon('deleteKey', icoSize + 1) + '<span style="margin-left:3px;">Del</span>';
+    return escapeAttr(keyLabel[key] || key.toUpperCase());
+  };
+  const parts = [...(sc.modifiers || []).map(modPart), keyPart(sc.key)];
+  const sep = IS_MAC
+    ? '<span style="display:inline-block;width:2px;"></span>'
+    : '<span style="color:var(--dm-text-dim);font-size:9px;margin:0 1px;">+</span>';
+  return '<span style="display:inline-flex;align-items:center;flex-shrink:0;">' + parts.map(p => shortcutKeycap(p, compact)).join(sep) + '</span>';
 }
 
 // Popover card listing every keyboard shortcut, grouped by category — driven
@@ -10472,7 +10488,7 @@ function setupDelegation() {
   // fields keep their native hints (they already have visible labels).
   const hoverTip = document.createElement('div');
   hoverTip.setAttribute('role', 'tooltip');
-  hoverTip.style.cssText = 'position:fixed;z-index:100000;pointer-events:none;background:var(--dm-bg-active);color:var(--dm-text);border:1px solid var(--dm-separator-strong);font-size:10px;font-weight:500;font-family:inherit;line-height:1.3;padding:3px 7px;border-radius:5px;box-shadow:0 2px 10px rgba(0,0,0,0.3);white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis;visibility:hidden;opacity:0;transition:opacity 0.08s;';
+  hoverTip.style.cssText = 'position:fixed;z-index:100000;pointer-events:none;background:var(--dm-bg);color:var(--dm-text);border:1px solid var(--dm-separator-strong);font-size:10px;font-weight:500;font-family:inherit;line-height:1.3;padding:4px 8px;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,0.32);white-space:nowrap;max-width:260px;display:flex;align-items:center;gap:6px;visibility:hidden;opacity:0;transition:opacity 0.08s;';
   document.body.appendChild(hoverTip);
   let hoverTipTarget: HTMLElement | null = null;
 
@@ -10504,7 +10520,7 @@ function setupDelegation() {
   };
 
   root.addEventListener('mouseover', (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-dm-tip], [title]');
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-dm-tip], [data-dm-tip-action], [title]');
     if (!el || el === hoverTipTarget || !root.contains(el)) return;
     const tag = el.tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
@@ -10519,7 +10535,9 @@ function setupDelegation() {
     // Suppress the slow native tooltip while ours is showing.
     const native = el.getAttribute('title');
     if (native != null) { el.dataset.dmTitleStash = native; el.removeAttribute('title'); }
-    hoverTip.textContent = label;
+    const tipAction = el.dataset.dmTipAction;
+    const sc = tipAction ? getShortcuts().find(s => s.action === tipAction) : undefined;
+    hoverTip.innerHTML = '<span>' + escapeAttr(label) + '</span>' + (sc ? shortcutChips(sc, true) : '');
     // Measure first (visibility:hidden still lays out), then place + reveal.
     const r = el.getBoundingClientRect();
     hoverTip.style.left = '0px';
