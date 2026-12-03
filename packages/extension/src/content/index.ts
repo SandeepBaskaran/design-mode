@@ -1062,6 +1062,56 @@ function onHistoryKeyDown(event: KeyboardEvent) {
   runHistoryAction('REDO');
 }
 
+function selectParentElement(): ElementInfo | null {
+  const sid = getSelectedElementId();
+  const current = sid ? getElementById(sid) : null;
+  if (!current?.parentElement || current.parentElement === document.documentElement || current.parentElement === document.body.parentElement) return null;
+  return selectAndNotify(current.parentElement);
+}
+
+function selectChildElement(): ElementInfo | null {
+  const sid = getSelectedElementId();
+  const current = sid ? getElementById(sid) : null;
+  const firstChild = current?.children?.[0] as HTMLElement | undefined;
+  return firstChild ? selectAndNotify(firstChild) : null;
+}
+
+function duplicateSelectedElement(sid: string): any {
+  const nid = duplicateElement(sid);
+  if (!nid) return null;
+  const dupEl = getElementById(nid);
+  if (!dupEl) return null;
+  showSelect(dupEl);
+  const newInfo = buildElementInfo(dupEl);
+  setSelectedElementId(nid);
+  const dupParentId = dupEl.parentElement ? getOrAssignId(dupEl.parentElement as HTMLElement) : '';
+  const dupNextId = dupEl.nextElementSibling ? getOrAssignId(dupEl.nextElementSibling as HTMLElement) : null;
+  undoStack.push({ kind: 'dom', action: 'duplicate', elementId: nid, html: dupEl.outerHTML, parentId: dupParentId, nextSiblingId: dupNextId });
+  redoStack.length = 0;
+  return newInfo;
+}
+
+function toggleElementVisibility(elementId: string) {
+  const el = getElementById(elementId);
+  if (!el) return false;
+  const ours = getStyleChanges().find(c => c.elementId === elementId && c.property === 'display');
+  const computedHidden = window.getComputedStyle(el).display === 'none';
+  undoStack.push({ kind: 'visibility', elementId, wasHidden: computedHidden, oldDisplay: '' });
+  redoStack.length = 0;
+  if (ours && ours.newValue === 'none') {
+    applyStyleChange(elementId, 'display', '');
+  } else if (computedHidden) {
+    applyStyleChange(elementId, 'display', 'revert', undefined, {
+      groupKind: 'visibility', groupLabel: 'Shown',
+    });
+  } else {
+    applyStyleChange(elementId, 'display', 'none', undefined, {
+      groupKind: 'visibility', groupLabel: 'Hidden',
+    });
+  }
+  return true;
+}
+
 function deleteSelectedElements(ids: string[]) {
   restoreOriginalPreview();
   const command = deleteElements(ids);
@@ -1117,6 +1167,39 @@ function registerAllShortcuts() {
       ? getMultiSelectIds()
       : (hasExplicitSelection() && getSelectedElementId() ? [getSelectedElementId()!] : []);
     if (ids.length > 0) deleteSelectedElements(ids);
+  });
+  registerShortcut('duplicate-element', () => {
+    const sid = getSelectedElementId();
+    if (!sid || !hasExplicitSelection()) return;
+    const info = duplicateSelectedElement(sid);
+    if (!info) return;
+    notifyPanel('ELEMENT_SELECTED', { payload: { ...info, element: undefined, layoutGuides: getLayoutGuidesFor(info.id) } });
+    notifyPanel('STATE_UPDATE', getFullState());
+    getChangesPayload().then(p => notifyPanel('CHANGES_UPDATE', {
+      ...p, undoCount: undoStack.length, redoCount: redoStack.length,
+    })).catch(() => {});
+  });
+  registerShortcut('toggle-visibility', () => {
+    const sid = getSelectedElementId();
+    if (!sid || !hasExplicitSelection() || !toggleElementVisibility(sid)) return;
+    notifyPanel('STATE_UPDATE', getFullState());
+    getChangesPayload().then(p => notifyPanel('CHANGES_UPDATE', {
+      ...p, undoCount: undoStack.length, redoCount: redoStack.length,
+    })).catch(() => {});
+  });
+  registerShortcut('select-parent', () => {
+    if (!hasExplicitSelection()) return;
+    selectParentElement();
+  });
+  registerShortcut('select-child', () => {
+    if (!hasExplicitSelection()) return;
+    selectChildElement();
+  });
+  registerShortcut('open-tokens', () => {
+    notifyPanel('TOGGLE_TOKENS', {});
+  });
+  registerShortcut('toggle-original', () => {
+    notifyPanel('TOGGLE_ORIGINAL_PREVIEW', {});
   });
   registerShortcut('export-css', () => {
     void ensureActiveRoute().then(() => renderSiteExportText('css')).then(css => copyToClipboard(css))
@@ -1434,31 +1517,25 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
 
     // New: Select parent of current element
     case 'SELECT_PARENT': {
-      const sid = getSelectedElementId();
-      if (sid) {
-        const current = getElementById(sid);
-        if (current?.parentElement && current.parentElement !== document.documentElement && current.parentElement !== document.body.parentElement) {
-          const parent = current.parentElement;
-          const info = selectAndNotify(parent);
-          const guides = getLayoutGuidesFor(info.id);
-          sendResponse({ payload: { ...info, element: undefined, layoutGuides: guides } });
-        } else sendResponse({ error: 'No parent available' });
-      } else sendResponse({ error: 'No element selected' });
+      const info = selectParentElement();
+      if (info) {
+        const guides = getLayoutGuidesFor(info.id);
+        sendResponse({ payload: { ...info, element: undefined, layoutGuides: guides } });
+      } else {
+        sendResponse({ error: getSelectedElementId() ? 'No parent available' : 'No element selected' });
+      }
       break;
     }
 
     // New: Select first child of current element
     case 'SELECT_CHILD': {
-      const sid = getSelectedElementId();
-      if (sid) {
-        const current = getElementById(sid);
-        const firstChild = current?.children?.[0] as HTMLElement | undefined;
-        if (firstChild) {
-          const info = selectAndNotify(firstChild);
-          const guides = getLayoutGuidesFor(info.id);
-          sendResponse({ payload: { ...info, element: undefined, layoutGuides: guides } });
-        } else sendResponse({ error: 'No child elements' });
-      } else sendResponse({ error: 'No element selected' });
+      const info = selectChildElement();
+      if (info) {
+        const guides = getLayoutGuidesFor(info.id);
+        sendResponse({ payload: { ...info, element: undefined, layoutGuides: guides } });
+      } else {
+        sendResponse({ error: getSelectedElementId() ? 'No child elements' : 'No element selected' });
+      }
       break;
     }
 
@@ -2018,19 +2095,7 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
         case 'copy': if (sid) copyElement(sid); break;
         case 'paste': if (sid) { const nid = pasteElement(sid); if (nid) { setSelectedElementId(nid); const el = getElementById(nid); if (el) { showSelect(el); newInfo = buildElementInfo(el); } } } break;
         case 'duplicate': if (sid) {
-          const nid = duplicateElement(sid);
-          if (nid) {
-            const dupEl = getElementById(nid);
-            if (dupEl) {
-              showSelect(dupEl); newInfo = buildElementInfo(dupEl);
-              setSelectedElementId(nid);
-              const dupParentId = dupEl.parentElement ? getOrAssignId(dupEl.parentElement as HTMLElement) : '';
-              const dupNextId = dupEl.nextElementSibling ? getOrAssignId(dupEl.nextElementSibling as HTMLElement) : null;
-              undoStack.push({ kind: 'dom', action: 'duplicate', elementId: nid, html: dupEl.outerHTML, parentId: dupParentId, nextSiblingId: dupNextId });
-              redoStack.length = 0;
-              // Note: recordDomChange is already called inside duplicateElement() — don't double-record
-            }
-          }
+          newInfo = duplicateSelectedElement(sid);
         } break;
         case 'delete': {
           const ids = (requestedIds.length > 0 ? requestedIds : [msg.elementId || sid])
@@ -2712,41 +2777,9 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     }
 
     case 'TOGGLE_VISIBILITY': {
-      const el = getElementById(msg.elementId);
-      if (el) {
-        // Three-way state on the element:
-        //   1. We've previously injected `display: none` via Design Mode.
-        //      → drop our rule; element returns to its author cascade.
-        //   2. The element is hidden by something else (author / user CSS).
-        //      → push our own `display: revert` so it falls back through the
-        //      cascade to the user-agent default. Just clearing our rule
-        //      wouldn't help — there isn't one yet.
-        //   3. The element is visible right now.
-        //      → inject `display: none` to hide it.
-        const ours = getStyleChanges().find(c => c.elementId === msg.elementId && c.property === 'display');
-        const computedHidden = window.getComputedStyle(el).display === 'none';
-        undoStack.push({ kind: 'visibility', elementId: msg.elementId, wasHidden: computedHidden, oldDisplay: '' });
-        redoStack.length = 0;
-        if (ours && ours.newValue === 'none') {
-          // Our own override is hiding it — pull our rule out cleanly. The
-          // resulting StyleChange entry is dropped (no row), so no group
-          // tag needed.
-          applyStyleChange(msg.elementId, 'display', '');
-        } else if (computedHidden) {
-          // Now showing the element by reverting cascade. Tag the row as
-          // a SHOW gesture so the Changes tab labels it sensibly.
-          applyStyleChange(msg.elementId, 'display', 'revert', undefined, {
-            groupKind: 'visibility', groupLabel: 'Shown',
-          });
-        } else {
-          applyStyleChange(msg.elementId, 'display', 'none', undefined, {
-            groupKind: 'visibility', groupLabel: 'Hidden',
-          });
-        }
-      }
+      if (typeof msg.elementId === 'string') toggleElementVisibility(msg.elementId);
       getChangesPayload().then(p => sendResponse({ ok: true, ...p, undoCount: undoStack.length, redoCount: redoStack.length })).catch(error => sendResponse({ ok: false, error: String(error) }));
       return true;
-      break;
     }
 
     case 'REORDER_LAYER': {

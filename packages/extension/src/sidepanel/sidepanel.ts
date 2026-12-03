@@ -2512,6 +2512,40 @@ function dropZoneAt(target: HTMLElement, clientY: number): 'before' | 'inside' |
   return 'inside';
 }
 
+function openTokensDrawer(operation = beginInspectorOperation()) {
+  tokensOpen = true;
+  tokensFocusVar = null;
+  browser.storage?.session?.get?.(['dm-tokens-tab'])?.then((r: any) => {
+    const t = r?.['dm-tokens-tab'];
+    if (t === 'declared' || t === 'detected' || t === 'defined') tokensTab = t;
+    render();
+  });
+  designSystem = null;
+  void runInspectorAction(refreshDesignSystem(true, operation));
+  void runInspectorAction(refreshCustomPresets(operation));
+  render();
+}
+
+function closeTokensDrawer() {
+  tokensOpen = false;
+  tokensFocusVar = null;
+  render();
+}
+
+function toggleTokensDrawer() {
+  if (tokensOpen) closeTokensDrawer();
+  else openTokensDrawer();
+}
+
+function toggleOriginalPreview(wantOriginal = !previewingOriginal, operation = beginInspectorOperation()) {
+  if (wantOriginal) {
+    if (siteChangeCount() === 0 && !previewingOriginal) return;
+    void runInspectorAction(send({ type: 'SP_PREVIEW_ORIGINAL' }, operation).then(() => { previewingOriginal = true; render(); }));
+  } else {
+    void runInspectorAction(send({ type: 'SP_RESTORE_CHANGES' }, operation).then(() => { previewingOriginal = false; render(); }));
+  }
+}
+
 function switchTab(requested: Tab) {
   if (tab === requested) return;
   captureTabScroll();
@@ -2729,6 +2763,12 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   }
   if (msg.type === 'CLOSE_PANEL') {
     closePanelFromShortcut();
+  }
+  if (msg.type === 'TOGGLE_TOKENS') {
+    toggleTokensDrawer();
+  }
+  if (msg.type === 'TOGGLE_ORIGINAL_PREVIEW') {
+    toggleOriginalPreview();
   }
 });
 
@@ -7048,18 +7088,18 @@ function renderActionRow(): string {
   const inspectStyle = bs(undefined, true) + (inspecting ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '');
   return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:3px;padding:6px 12px;border-bottom:1px solid var(--dm-separator);flex-shrink:0;">' +
     '<button type="button" data-dm-action="toggle-inspect" data-dm-tip-action="toggle-inspect" title="' + inspectTitle + '" aria-label="Inspect" aria-pressed="' + inspecting + '"' + (commentMode ? ' disabled' : '') + ' style="' + inspectStyle + '">' + icon('crosshair', 14) + '</button>' +
-    '<button data-dm-action="select-parent" title="Parent" style="' + bs() + '">' + icon('arrowUp', 14) + '</button>' +
-    '<button data-dm-action="select-child" title="Child" style="' + bs() + '">' + icon('arrowDown', 14) + '</button>' +
+    '<button data-dm-action="select-parent" data-dm-tip-action="select-parent" title="Parent" style="' + bs() + '">' + icon('arrowUp', 14) + '</button>' +
+    '<button data-dm-action="select-child" data-dm-tip-action="select-child" title="Child" style="' + bs() + '">' + icon('arrowDown', 14) + '</button>' +
     // Spacer + the spacer before Undo flank the middle cluster, centering it as
     // the panel widens (Parent/Child pinned left, Undo/Redo pinned right).
     '<div style="flex:1;"></div>' +
-    '<button data-dm-action="duplicate" title="Duplicate" style="' + bs() + '">' + icon('copy', 14) + '</button>' +
+    '<button data-dm-action="duplicate" data-dm-tip-action="duplicate-element" title="Duplicate" style="' + bs() + '">' + icon('copy', 14) + '</button>' +
     '<button data-dm-action="delete" data-dm-tip-action="delete-element" title="Delete" aria-label="Delete" style="' + bs('var(--dm-danger)') + '">' + icon('trash', 14) + '</button>' +
     '<button data-dm-action="comment" data-dm-tip-action="add-annotation" title="Comment" style="' + bs() + '">' + icon('messageSquare', 14) + '</button>' +
     '<button data-dm-action="region-comment" data-dm-tip-action="region-comment" title="Annotate" style="' + bs(undefined, true) + ';' + (awaitingRegionDraw ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '') + '">' + icon('squareDashedMousePointer', 14) + '</button>' +
     '<button data-dm-action="screenshot" data-dm-tip-action="screenshot" title="Screenshot" style="' + bs(undefined, true) + '">' + icon('camera', 14) + '</button>' +
     '<div style="width:1px;height:16px;background:var(--dm-separator-strong);margin:0 2px;"></div>' +
-    '<button data-dm-action="open-tokens" title="Design system" style="' + bs(undefined, true) + ';' + (tokensOpen ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '') + '">' + icon('swatchBook', 14) + '</button>' +
+    '<button data-dm-action="open-tokens" data-dm-tip-action="open-tokens" title="Design system" style="' + bs(undefined, true) + ';' + (tokensOpen ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '') + '">' + icon('swatchBook', 14) + '</button>' +
     '<div style="flex:1;"></div>' +
     '<button data-dm-action="undo" data-dm-tip-action="undo" title="Undo" aria-label="Undo" style="' + bs(undefined, true) + '">' + icon('undo', 14) + '</button>' +
     '<button data-dm-action="redo" data-dm-tip-action="redo" title="Redo" aria-label="Redo" style="' + bs(undefined, true) + ';transform:scaleX(-1);">' + icon('undo', 14) + '</button></div>';
@@ -7251,12 +7291,20 @@ function closeSendSetup(dismissed = true) {
 // — but the OUTER wrapper HTML is fully editable. We explain that and offer
 // an opt-in to inspect the wrapper anyway (which just bypasses this notice).
 function renderSealedFrameNotice(): string {
-  return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:300px;color:var(--dm-text-dim);text-align:center;padding:40px;gap:12px;">' +
-    '<div style="color:var(--dm-text-dimmer);">' + icon('squareDashed', 32) + '</div>' +
-    '<div style="font-size:12px;font-weight:600;color:var(--dm-text-muted);">This page wraps a sandboxed HTML artifact</div>' +
-    '<div style="font-size:11px;line-height:1.55;color:var(--dm-text-dim);max-width:280px;">The visible content lives inside an <code style="font-family:SF Mono,monospace;font-size:10px;">&lt;iframe sandbox&gt;</code> with its own locked-down origin. The browser walls that off from every extension, so Design Mode can’t inspect or edit the <b>wrapped</b> content — this isn’t a bug.</div>' +
-    '<div style="font-size:11px;line-height:1.55;color:var(--dm-text-dim);max-width:280px;">You can still inspect and edit the <b>wrapper</b> HTML (the outer document). To reach the inner content, open the artifact’s own HTML file directly.</div>' +
-    '<button data-dm-action="inspect-wrapper" style="display:flex;align-items:center;gap:6px;padding:8px 14px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text-secondary);cursor:pointer;font-size:11px;font-weight:600;font-family:inherit;">' + icon('code', 13) + ' Inspect wrapper HTML</button>' +
+  return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:300px;color:var(--dm-text-dim);text-align:center;padding:24px 20px;gap:14px;">' +
+    '<div style="font-size:12px;font-weight:600;color:var(--dm-text);">Sandboxed iframe artifact</div>' +
+    '<div style="width:100%;max-width:260px;padding:10px;border:1px dashed var(--dm-separator-strong);border-radius:8px;background:var(--dm-bg-secondary);display:flex;flex-direction:column;gap:8px;text-align:left;">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;font-size:10px;font-weight:600;color:var(--dm-text-secondary);">' +
+        '<span style="display:flex;align-items:center;gap:5px;">' + icon('code', 11) + ' Outer page HTML</span>' +
+        '<span style="padding:2px 6px;border-radius:9999px;font-size:9px;background:var(--dm-success-bg);color:var(--dm-success);">Editable</span>' +
+      '</div>' +
+      '<div style="padding:8px 10px;border:1px solid var(--dm-separator-strong);border-radius:6px;background:var(--dm-bg);display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
+        '<span style="display:flex;align-items:center;gap:5px;font-size:10px;color:var(--dm-text-dim);">' + icon('squareDashed', 11) + ' &lt;iframe sandbox&gt;</span>' +
+        '<span style="padding:2px 6px;border-radius:9999px;font-size:9px;background:var(--dm-btn-bg);color:var(--dm-text-dim);">Locked by browser</span>' +
+      '</div>' +
+    '</div>' +
+    '<div style="font-size:10px;line-height:1.5;color:var(--dm-text-dim);max-width:260px;">Extensions cannot inspect inside isolated sandbox frames. Open the artifact HTML directly to edit it, or inspect the outer wrapper below.</div>' +
+    '<button data-dm-action="inspect-wrapper" style="display:flex;align-items:center;gap:6px;padding:8px 14px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text);cursor:pointer;font-size:11px;font-weight:600;font-family:inherit;">' + icon('code', 13) + ' Inspect wrapper HTML</button>' +
     '</div>';
 }
 
@@ -9175,17 +9223,22 @@ function renderChangesTab(): string {
   };
   const allItems = [...allItemsRaw].sort(sortItems);
 
-  if (allItems.length === 0 && siteChangeCount() === 0) return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:300px;color:var(--dm-text-dim);text-align:center;padding:40px;">' +
-      '<div style="margin-bottom:12px;color:var(--dm-text-dimmer);">' + icon('sparkles', 32) + '</div>' +
-      '<div style="font-size:12px;font-weight:500;color:var(--dm-text-muted);">No changes yet</div>' +
-      '<div style="font-size:11px;margin-top:6px;color:var(--dm-text-dim);max-width:260px;line-height:1.5;">Edits you make on the page show up here, ready to copy as a prompt or send straight to your agent. Picking up where you left off? Import a previously exported JSON.</div>' +
-      // Import button mirrors the one in the populated-state action row,
-      // so first-time + empty-state users can pull a saved session in
-      // without any prior context.
-      '<label title="Replace every change with an imported JSON file" style="margin-top:14px;padding:6px 12px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text-secondary);cursor:pointer;font-size:10px;font-family:inherit;display:inline-flex;align-items:center;gap:6px;">' +
+  if (allItems.length === 0 && siteChangeCount() === 0) {
+    const pill = (ic: keyof typeof icons, lbl: string) =>
+      '<span style="display:inline-flex;align-items:center;gap:4px;padding:4px 7px;border-radius:5px;background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);font-size:9px;color:var(--dm-text-secondary);">' + icon(ic, 10) + ' ' + lbl + '</span>';
+    return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:300px;color:var(--dm-text-dim);text-align:center;padding:24px 20px;gap:12px;">' +
+      '<div style="color:var(--dm-text-dimmer);">' + icon('sparkles', 28) + '</div>' +
+      '<div style="font-size:12px;font-weight:600;color:var(--dm-text);">No changes yet</div>' +
+      '<div style="display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap;">' +
+        pill('sliders', 'Edit styles') + '<span style="color:var(--dm-text-dimmer);font-size:10px;">→</span>' +
+        pill('messageSquare', 'Annotate') + '<span style="color:var(--dm-text-dimmer);font-size:10px;">→</span>' +
+        pill('send', 'Send or copy') +
+      '</div>' +
+      '<label title="Replace every change with an imported JSON file" style="margin-top:4px;padding:6px 12px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text-secondary);cursor:pointer;font-size:10px;font-family:inherit;display:inline-flex;align-items:center;gap:6px;">' +
       icon('upload', 11) + ' Import changes' +
       '<input type="file" accept=".json,application/json" data-dm-import-changes style="display:none;"/></label>' +
     '</div>';
+  }
 
   // Apply filter (kind chips) and search (selector / property / value / text).
   const q = changesSearch.trim().toLowerCase();
@@ -9255,7 +9308,8 @@ function renderChangesTab(): string {
   const previewToggleTitle = previewingOriginal
     ? 'Currently previewing the original — click to show your edits'
     : 'Click to temporarily hide your edits and preview the original';
-  const previewToggleBtn = '<button data-dm-action="' + previewToggleAction + '" title="' + previewToggleTitle + '" style="' + (previewingOriginal ? inactiveStyle : activeStyle) + '">' + icon(previewingOriginal ? 'eyeOff' : 'eye', 10) + ' Changes</button>';
+  const previewToggleTip = previewingOriginal ? 'Show edits' : 'Preview original';
+  const previewToggleBtn = '<button data-dm-action="' + previewToggleAction + '" data-dm-tip="' + previewToggleTip + '" data-dm-tip-action="toggle-original" title="' + previewToggleTitle + '" style="' + (previewingOriginal ? inactiveStyle : activeStyle) + '">' + icon(previewingOriginal ? 'eyeOff' : 'eye', 10) + ' Changes</button>';
   const previewBanner = previewingOriginal
     ? '<div style="padding:6px 12px;background:var(--dm-accent-bg);border-bottom:1px solid var(--dm-accent-border);font-size:10px;color:var(--dm-accent);text-align:center;">Previewing original — click Changes to see your edits</div>'
     : '';
@@ -10127,23 +10181,30 @@ function renderHelpView(): string {
 }
 
 function renderFileAccessView(): string {
-  const card = 'background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);border-radius:8px;padding:14px;';
+  const card = 'background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);border-radius:8px;padding:14px;display:flex;flex-direction:column;gap:12px;';
   const primaryBtn = 'display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:10px 12px;background:var(--dm-text);border:1px solid var(--dm-text);border-radius:6px;color:var(--dm-bg);cursor:pointer;font-size:12px;font-weight:600;font-family:inherit;';
-  const step = (text: string) =>
-    '<li style="margin:0 0 8px 0;font-size:12px;line-height:1.5;color:var(--dm-text-secondary);">' + text + '</li>';
+  const toggleTitle = IS_FIREFOX ? 'Access local files on your computer' : 'Allow access to file URLs';
+  const mockup = '<div style="padding:10px 12px;border-radius:7px;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+    '<div style="min-width:0;">' +
+      '<div style="font-size:11px;font-weight:600;color:var(--dm-text);">' + toggleTitle + '</div>' +
+      '<div style="font-size:9px;color:var(--dm-text-dim);margin-top:2px;">' + (IS_FIREFOX ? 'about:addons → Permissions' : 'Extension settings → Permissions') + '</div>' +
+    '</div>' +
+    '<span aria-hidden="true" style="width:28px;height:16px;border-radius:9999px;background:var(--dm-accent);display:inline-flex;align-items:center;justify-content:flex-end;padding:2px;flex-shrink:0;">' +
+      '<span style="width:12px;height:12px;border-radius:50%;background:#fff;"></span>' +
+    '</span>' +
+  '</div>';
 
   return '<div style="padding:16px;">' +
-    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;">' +
+    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;">' +
     '<span style="display:flex;color:var(--dm-text-secondary);">' + icon('fileText', 14) + '</span>' +
     '<span style="font-size:14px;font-weight:600;color:var(--dm-text);">Local file</span></div>' +
     '<div style="' + card + '">' +
-    '<p style="margin:0 0 12px 0;font-size:12px;line-height:1.5;color:var(--dm-text-secondary);">' +
-    (IS_FIREFOX ? 'Firefox has not allowed Design Mode to access this local file. Enable local-file access in the add-on’s permissions:' : 'Chrome blocks extensions from local files by default. To edit this file, allow Design Mode to access file URLs:') + '</p>' +
-    '<ol style="margin:0 0 12px 0;padding-left:18px;">' +
-    step(IS_FIREFOX ? 'Type <strong style="color:var(--dm-text);">about:addons</strong> in Firefox’s address bar, select Design Mode, then open <strong style="color:var(--dm-text);">Permissions</strong>.' : 'Open Design Mode’s extension settings — the button below takes you there.') +
-    step('Turn on <strong style="color:var(--dm-text);">“' + (IS_FIREFOX ? 'Access local files on your computer' : 'Allow access to file URLs') + '”</strong>.') +
-    step(IS_FIREFOX ? 'Come back to this file tab, reload the page, and reopen the sidebar.' : 'Chrome reloads the extension — come back to this tab and reopen the panel.') +
-    '</ol>' +
+    mockup +
+    '<div style="font-size:11px;line-height:1.5;color:var(--dm-text-secondary);">' +
+    (IS_FIREFOX
+      ? 'Flip this permission ON in <strong style="color:var(--dm-text);">about:addons</strong>, then reload this tab.'
+      : 'Turn on <strong style="color:var(--dm-text);">Allow access to file URLs</strong>, then reload this file tab.') +
+    '</div>' +
     (IS_FIREFOX ? '' : '<button data-dm-action="open-file-access-settings" style="' + primaryBtn + '">Open extension settings ' + icon('externalLink', 12) + '</button>') +
     '</div>' +
     '</div>';
@@ -11067,28 +11128,13 @@ function setupDelegation() {
         }
         // Tokens / Design system panel
         case 'open-tokens':
-          tokensOpen = true;
-          tokensFocusVar = null;
-          // Restore the user's last-active tab within the session.
-          browser.storage?.session?.get?.(['dm-tokens-tab'])?.then((r: any) => {
-            const t = r?.['dm-tokens-tab'];
-            if (t === 'declared' || t === 'detected' || t === 'defined') tokensTab = t;
-            render();
-          });
-          // Force a refetch each time the panel opens — the page may have
-          // changed (theme switch, route nav) since the last open.
-          designSystem = null;
-          runInspectorAction(refreshDesignSystem(true, operation));
-          runInspectorAction(refreshCustomPresets(operation));
-          render();
+          openTokensDrawer(operation);
           break;
         case 'toggle-matching-layers':
           void runInspectorAction(toggleMatchingLayers((actionBtn as HTMLInputElement).checked, operation));
           break;
         case 'close-tokens':
-          tokensOpen = false;
-          tokensFocusVar = null;
-          render();
+          closeTokensDrawer();
           break;
         case 'refresh-tokens':
           designSystem = null;
@@ -11229,11 +11275,11 @@ function setupDelegation() {
           break;
         // v1.2: Before/After
         case 'preview-original': {
-          runInspectorAction(send({ type: 'SP_PREVIEW_ORIGINAL' }, operation).then(() => { previewingOriginal = true; render(); }));
+          toggleOriginalPreview(true, operation);
           break;
         }
         case 'restore-changes': {
-          runInspectorAction(send({ type: 'SP_RESTORE_CHANGES' }, operation).then(() => { previewingOriginal = false; render(); }));
+          toggleOriginalPreview(false, operation);
           break;
         }
         // v1.2: Shadow actions
@@ -15069,6 +15115,24 @@ registerShortcut('delete-element', () => {
   if (!hasSingle && multiSelectIds.length === 0) return;
   void runInspectorAction(domAction('delete'));
 });
+registerShortcut('duplicate-element', () => {
+  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  void runInspectorAction(domAction('duplicate'));
+});
+registerShortcut('toggle-visibility', () => {
+  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  void runInspectorAction(toggleLayerVisibility(info.id).then(() => refreshChanges()));
+});
+registerShortcut('select-parent', () => {
+  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  void runInspectorAction(selectParent());
+});
+registerShortcut('select-child', () => {
+  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  void runInspectorAction(selectChild());
+});
+registerShortcut('open-tokens', () => { toggleTokensDrawer(); });
+registerShortcut('toggle-original', () => { toggleOriginalPreview(); });
 registerShortcut('screenshot', () => { requestScreenshotDebounced(); });
 registerShortcut('toggle-design-mode', () => { closePanelFromShortcut(); });
 // dm_changes_export: the CSS export shortcut. Reported once, with the clipboard

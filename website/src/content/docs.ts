@@ -70,15 +70,15 @@ export const docs: DocPage[] = [
       "keyboard reference",
     ],
     intro:
-      "Design Mode has 14 keyboard shortcuts covering the inspector, comments, tabs, undo/redo, screenshots, CSS export, and toggling the editor — working both on the inspected page and while the side panel is focused.",
+      "Design Mode has 20 keyboard shortcuts covering the inspector, parent/child navigation, duplicate/hide/delete, comments, tabs, undo/redo, design system, preview original, screenshots, CSS export, and toggling the editor — working both on the inspected page and while the side panel is focused.",
     sections: [
       {
         heading: "In-editor shortcuts",
-        body: "These work both on the page and inside the side panel (unless you are typing in a text field): Alt+Shift+I toggles Inspect, Alt+Shift+C drops a comment pin, Alt+Shift+R starts region annotate (drag or click to drop a box, Esc cancels), Alt+Shift+P pauses/resumes motion, Alt+Shift+S captures a screenshot, and Alt+Shift+X copies exported CSS. Using Alt+Shift (Option+Shift on Mac) avoids browser menu, address-bar, and macOS dead-key conflicts.",
+        body: "These work both on the page and inside the side panel (unless you are typing in a text field): Alt+Shift+I toggles Inspect, Alt+Shift+T toggles Design System tokens, Alt+Shift+C drops a comment pin, Alt+Shift+R starts region annotate (drag or click to drop a box, Esc cancels), Alt+Shift+P pauses/resumes motion, Alt+Shift+O toggles Preview Original in Changes, Alt+Shift+S captures a screenshot, and Alt+Shift+X copies exported CSS. Using Alt+Shift (Option+Shift on Mac) avoids browser menu, address-bar, and macOS dead-key conflicts.",
       },
       {
-        heading: "Tabs & selection",
-        body: "Alt+1 / Alt+2 / Alt+3 switch between Layers / Design / Changes (matching Figma's panel shortcuts without colliding with browser tab switching). Escape cancels region draw or deselects back to hover mode. Delete (or Backspace on Mac) removes the selected element.",
+        heading: "Tabs, navigation & editing",
+        body: "Alt+1 / Alt+2 / Alt+3 switch between Layers / Design / Changes (matching Figma's panel shortcuts without colliding with browser tab switching). Alt+Up / Alt+Down select the Parent or first Child element. Alt+Shift+V duplicates and Alt+Shift+H hides or shows the selected element. Escape cancels region draw or deselects back to hover mode. Delete (or Backspace on Mac) removes the selected element.",
       },
       {
         heading: "Undo & redo",

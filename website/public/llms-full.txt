@@ -45,7 +45,7 @@ Design Mode targets desktop browsers:
 
 The core editor, Layers, Design, Changes, comments, screenshots and agent hand-off exist across Chrome, Firefox and Safari builds. Three capabilities remain Chromium-only because Firefox lacks the corresponding browser API: pop-out, Document Picture-in-Picture and the screen EyeDropper. Firefox uses the same editor in its native sidebar, and change sessions fall back to `storage.local` only when `storage.session` is unavailable (capability-based, not browser-specific).
 
-There are 12 in-page shortcuts while the panel is open, plus two rebindable browser-level commands: Alt+Shift+D opens or toggles the configured launch surface and Alt+Shift+S takes a screenshot using the same target and destination as the camera button. Option+Shift avoids browser and macOS dead-key conflicts, while Alt+1/2/3 switches panel tabs.
+There are 18 in-page shortcuts while the panel is open (including Alt+Up/Down for Parent/Child, Alt+Shift+V duplicate, Alt+Shift+H hide/show, Alt+Shift+T Design System, and Alt+Shift+O preview original), plus two rebindable browser-level commands: Alt+Shift+D opens or toggles the configured launch surface and Alt+Shift+S takes a screenshot using the same target and destination as the camera button. Option+Shift avoids browser and macOS dead-key conflicts, while Alt+1/2/3 switches panel tabs.
 
 ## Model Context Protocol hand-off
 
