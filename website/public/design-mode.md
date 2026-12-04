@@ -66,7 +66,7 @@ Eight common tools run across Cloud, Local and Self-hosted:
      `{ commentId: id, resolved: true }` instead. Never auto-resolve edits
      that were not in the approved snapshot; pass explicit `ids` only, and do
      not call `clear_changes` as automatic cleanup.
-4. Only if the user chose Local live rounds, call `wait_for_handoff` with the
+4. Only if the user chose live rounds, call `wait_for_handoff` with the
    same `sessionId` and `after` set to the last consumed cursor (timeout
    <= 20s). Repeat:
    - `waiting` — poll again; do not invent work.

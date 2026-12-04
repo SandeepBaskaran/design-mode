@@ -50,6 +50,16 @@ import {
   type ResolvedCategory as A11yResolvedCategory,
   type Rating as A11yRating, type Rgb, type Rgba,
 } from './contrast';
+import {
+  buildFilteredDesignSystemExport,
+  formatEditedColorForToken,
+  formatRgbaDisplay,
+  formatScopeMeta,
+  isBareHslTriplet,
+  parseCssColorAny,
+  parseTokenReference,
+  presetKindsForFilter,
+} from './design-system-helpers';
 
 /* ── Strict HTML sanitizer for the rich-text editor seed ──
    The contenteditable in the Typography section is seeded with the
@@ -86,6 +96,8 @@ function safeCssColor(v: string): string {
   // semicolons allowed inside the args (CSS doesn't need ; in any
   // colour function, so this is a tight exfil guard).
   if (/^(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix)\([^;{}]+\)$/i.test(t)) return t;
+  // Bare shadcn/Tailwind v3 HSL triplet (`222.2 84% 4.9%`).
+  if (isBareHslTriplet(t)) return `hsl(${t})`;
   // var(--token, fallback) — token name + optional fallback (no ;).
   if (/^var\(--[a-z0-9_-]+(\s*,\s*[^;{}]+)?\)$/i.test(t)) return t;
   return '';
@@ -502,6 +514,24 @@ let shadowMenuProp: string | null = null;
 let tokenScopeFilter = 'all';
 let tokenSystemFilter: string | null = null;
 let componentTokensOpen = false;
+let tokenAliasPickerKey: string | null = null;
+let tokenAliasSearch = '';
+
+const TOKEN_COLOR_PROP_PREFIX = '__dm_token_color:';
+function encodeTokenColorProp(scopeSelector: string, cssVar: string): string {
+  return TOKEN_COLOR_PROP_PREFIX + encodeURIComponent(scopeSelector) + ':' + cssVar;
+}
+function decodeTokenColorProp(prop: string): { scopeSelector: string; cssVar: string } | null {
+  if (!prop.startsWith(TOKEN_COLOR_PROP_PREFIX)) return null;
+  const rest = prop.slice(TOKEN_COLOR_PROP_PREFIX.length);
+  const idx = rest.indexOf(':');
+  if (idx < 0) return null;
+  try {
+    return { scopeSelector: decodeURIComponent(rest.slice(0, idx)), cssVar: rest.slice(idx + 1) };
+  } catch {
+    return null;
+  }
+}
 
 // v1.2: Computed CSS
 let computedCssOpen = false;
@@ -1395,7 +1425,8 @@ async function drainColorWrites() {
   try {
     while (pendingColors.length) {
       const next = pendingColors.shift()!;
-      if (!next.operation.isCurrent() || info?.id !== next.elementId) continue;
+      const isTokenColor = next.prop.startsWith('__dm_token_color:');
+      if (!next.operation.isCurrent() || (!isTokenColor && info?.id !== next.elementId)) continue;
       try {
         await applyStyle(next.prop, next.value, false, next.operation);
       } catch (error) {
@@ -1413,7 +1444,8 @@ function getDragHueFromAttr(prop: string): number {
   // The current hue is stashed on the SV gradient as `data-dm-color-h`
   // (set during render). For drags that happen on the SV plane, we use
   // that hue; for hue-slider drags, the new hue is computed from x.
-  const sv = root.querySelector<HTMLElement>('[data-dm-color-sv="' + prop + '"]');
+  const selProp = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(prop) : prop;
+  const sv = root.querySelector<HTMLElement>('[data-dm-color-sv="' + selProp + '"]');
   return sv ? parseFloat(sv.dataset.dmColorH || '0') : 0;
 }
 
@@ -1450,7 +1482,8 @@ function handleColorPointer(e: PointerEvent) {
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const h = x * 360;
     // Preserve the current S/V by rebuilding from the current swatch RGB.
-    const swatch = root.querySelector<HTMLButtonElement>('[data-dm-color-trigger="' + colorDrag.prop + '"]');
+    const selProp = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(colorDrag.prop) : colorDrag.prop;
+    const swatch = root.querySelector<HTMLButtonElement>('[data-dm-color-trigger="' + selProp + '"]');
     let s = 1, v = 1;
     if (swatch) {
       const cs = window.getComputedStyle(swatch).backgroundColor;
@@ -1534,6 +1567,27 @@ function applyShadowFromFields(operation = beginInspectorOperation()) {
 // content script's APPLY_STYLE handler does the multi-select fan-out, undo
 // bookkeeping, and stylesheet write — keeping all of it on one path is what
 // makes Changes-tab grouping and reverts predictable.
+async function applyTokenColorStyle(property: string, value: string, operation = beginInspectorOperation()): Promise<void> {
+  const tokenColor = decodeTokenColorProp(property);
+  if (!tokenColor) return;
+  const { scopeSelector, cssVar } = tokenColor;
+  const tok = designSystem?.tokens.find(t => t.cssVar === cssVar);
+  const variant = tok?.variants.find(v => v.scope.selector === scopeSelector);
+  const originalDeclared = variant?.value ?? tok?.value ?? '';
+  const commitVal = formatEditedColorForToken(value, originalDeclared);
+  editedTokens.set(tokenEditKey(scopeSelector, cssVar), commitVal);
+  const res = await operation.wait(send({ type: 'SP_SET_ROOT_VAR', cssVar, value: commitVal, scopeSelector }, operation));
+  if (res?.tokenChanges) tokenChanges = res.tokenChanges;
+  if (res?.undoCount != null) undoCount = res.undoCount;
+  if (res?.redoCount != null) redoCount = res.redoCount;
+  if (commitVal.startsWith('var(')) {
+    designSystem = null;
+    await refreshDesignSystem(true, operation);
+  } else {
+    render();
+  }
+}
+
 async function applyStyle(property: string, value: string, preserveEffectSlots = false, operation = beginInspectorOperation()): Promise<void> {
   operation.assertCurrent();
   if (property === 'lineHeight' && value && !CSS.supports('line-height', value)) return;
@@ -1553,6 +1607,9 @@ async function applyStyle(property: string, value: string, preserveEffectSlots =
   // section's UI mode-agnostic — fields write through one helper.
   if (property === '__stroke_color' || property === '__stroke_weight' || property === '__stroke_style') {
     return applyStrokeProperty(property, value, operation);
+  }
+  if (property.startsWith('__dm_token_color:')) {
+    return applyTokenColorStyle(property, value, operation);
   }
   // Motion interaction target: `__motion_<trigger>__<cssProp>` writes the
   // CSS prop into a state-variant rule (`:hover` etc.) rather than the base
@@ -3435,7 +3492,8 @@ function parseColorRgb(value: string): [number, number, number] | null {
   }
   const m = v.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
   if (m) return [+m[1], +m[2], +m[3]];
-  return null;
+  const any = parseCssColorAny(v);
+  return any ? [any[0], any[1], any[2]] : null;
 }
 
 function rgbToHexStr(r: number, g: number, b: number): string {
@@ -3495,7 +3553,7 @@ type ContrastContext = {
 const normaliseColourCache = new Map<string, Rgba | null>();
 let probeCanvasCtx: CanvasRenderingContext2D | null = null;
 function normaliseToRgba(value: string): Rgba | null {
-  const fast = parseRgba(value);
+  const fast = parseCssColorAny(value) || parseRgba(value);
   if (fast) return fast;
   const lowered = value.trim().toLowerCase();
   if (lowered.startsWith('oklab(')) {
@@ -3677,7 +3735,8 @@ function renderContrastRow(prop: string, value: string): string {
 // hex/R/G/B inputs. All interaction wires through `data-dm-color-*`
 // attributes that the input + pointer handlers below recognize.
 function renderInlineColorPicker(prop: string, value: string, compact = false): string {
-  const rgb = parseColorRgb(value) || [0, 0, 0];
+  const resolvedColor = normaliseToRgba(value);
+  const rgb = resolvedColor ? [resolvedColor[0], resolvedColor[1], resolvedColor[2]] as [number, number, number] : (parseColorRgb(value) || [0, 0, 0]);
   const [r, g, b] = rgb;
   const [h, s, v] = rgbToHsv(r, g, b);
   const hueColor = `hsl(${h.toFixed(1)}, 100%, 50%)`;
@@ -3685,7 +3744,8 @@ function renderInlineColorPicker(prop: string, value: string, compact = false): 
   const svY = ((1 - v) * 100).toFixed(1);
   const hueX = (h / 360 * 100).toFixed(1);
   const hex = rgbToHexStr(r, g, b);
-  const swatchBg = formatColorForDisplay(value) || hex;
+  const swatchBg = safeCssColor(value) || formatColorForDisplay(value) || hex;
+  const isTokenColor = !!decodeTokenColorProp(prop);
   // The heavy HSV surface (saturation/value square, hue slider, numeric
   // channels) is a "Custom colour" sub-view, collapsed by default so the
   // panel opens as a compact solid picker — swatch + hex + eyedropper, with
@@ -3732,7 +3792,7 @@ function renderInlineColorPicker(prop: string, value: string, compact = false): 
   return (
     // Contrast checker — pairs the edited colour against the element's
     // effective background (or its text colour when the prop is a fill).
-    (compact ? '' : renderContrastRow(prop, value)) +
+    (compact || isTokenColor ? '' : renderContrastRow(prop, value)) +
     // Essentials row (always visible): live swatch, hex field (focused on
     // open), colour sampler, and the HEX/RGB/HSL format cycle.
     '<div style="display:flex;align-items:flex-end;gap:6px;">' +
@@ -3843,22 +3903,29 @@ function renderFontFamilyPicker(currentValue: string): string {
 // the picker and its value inputs. For colours that aren't page content —
 // e.g. layout-guide overlays — WCAG pairing and design tokens are noise.
 function renderColorPanel(prop: string, value: string, compact = false): string {
-  const hex = rgbToHex(value);
-  const colorTokens = designTokens.filter(t => t.group === 'colour');
+  const tokenColor = decodeTokenColorProp(prop);
+  const resolved = normaliseToRgba(value);
+  const hex = resolved ? rgbToHexStr(resolved[0], resolved[1], resolved[2]) : rgbToHex(value);
+  const sourceTokens = (tokenColor && designSystem?.tokens.length ? designSystem.tokens : designTokens)
+    .filter(t => t.group === 'colour' && (!tokenColor || t.cssVar !== tokenColor.cssVar));
   const q = colorPickerSearch.toLowerCase();
   const filteredTokens = q
-    ? colorTokens.filter(t => t.cssVar.toLowerCase().includes(q) || (t.resolvedValue || t.value).toLowerCase().includes(q))
-    : colorTokens;
-  return '<div data-dm-color-popover="' + prop + '" style="margin-top:6px;background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);border-radius:6px;max-height:520px;overflow-y:auto;">' +
+    ? sourceTokens.filter(t => t.cssVar.toLowerCase().includes(q) || (t.resolvedValue || t.value).toLowerCase().includes(q))
+    : sourceTokens;
+  return '<div data-dm-color-popover="' + escapeAttr(prop) + '" style="margin-top:6px;background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);border-radius:6px;max-height:520px;overflow-y:auto;">' +
     '<div style="padding:10px;' + (compact ? '' : 'border-bottom:1px solid var(--dm-separator);') + '">' +
     renderInlineColorPicker(prop, value, compact) +
     '</div>' +
     (compact ? '' : filteredTokens.length > 0
-      ? '<div style="padding:6px 8px 4px;font-size:9px;color:var(--dm-text-dim);text-transform:uppercase;letter-spacing:0.4px;">Site Colors (' + filteredTokens.length + ')</div>' +
+      ? '<div style="padding:6px 8px 4px;font-size:9px;color:var(--dm-text-dim);text-transform:uppercase;letter-spacing:0.4px;">' + (tokenColor ? 'Link to token (' + filteredTokens.length + ')' : 'Site Colors (' + filteredTokens.length + ')') + '</div>' +
         filteredTokens.map(t => {
           const tokenVal = (t.resolvedValue || t.value).trim();
-          const tokenHex = rgbToHex(tokenVal);
-          const tokenDisplay = formatTokenForDisplay(tokenVal);
+          const tokRgba = normaliseToRgba(tokenVal);
+          const tokenHex = tokRgba ? rgbToHexStr(tokRgba[0], tokRgba[1], tokRgba[2]) : rgbToHex(tokenVal);
+          const formattedTok = tokRgba ? formatRgbaDisplay(tokRgba, colorFormat) : null;
+          const tokenDisplay = formattedTok
+            ? formattedTok.text + (formattedTok.alphaPct != null ? ' · ' + formattedTok.alphaPct + '%' : '')
+            : formatTokenForDisplay(tokenVal);
           const isCurrent = tokenVal === value || tokenHex === hex || ('var(' + t.cssVar + ')') === value;
           return '<button data-dm-pick-color="' + escapeAttr('var(' + t.cssVar + ')') + '" data-dm-pick-prop="' + escapeAttr(prop) + '" style="width:100%;display:flex;align-items:center;gap:8px;padding:5px 8px;background:' + (isCurrent ? 'var(--dm-accent-bg)' : 'transparent') + ';border:none;border-radius:0;cursor:pointer;text-align:left;font-family:inherit;color:var(--dm-text);">' +
             '<span style="width:14px;height:14px;border-radius:3px;background:' + safeCssColor(tokenVal) + ';border:1px solid var(--dm-separator);flex-shrink:0;"></span>' +
@@ -6397,13 +6464,25 @@ function renderTokensView(): string {
   }
   const ds: DesignSystemPayload = designSystem || { tokens: [], scales: { spacing: [], radius: [], fontSize: [], shadow: [] }, systems: [], scopes: [] };
 
+  const activeFilterParts: string[] = [];
+  if (tokenSystemFilter) {
+    const sysLbl = ds.systems.find(s => s.id === tokenSystemFilter)?.label || tokenSystemFilter;
+    activeFilterParts.push(sysLbl);
+  }
+  if (tokenFilter !== 'all') activeFilterParts.push(tokenFilter);
+  if (tokenScopeFilter !== 'all') activeFilterParts.push(formatScopeMeta(tokenScopeFilter, true).title);
+  if (tokenUsedOnlyFilter) activeFilterParts.push('used on page');
+  const exportTitle = activeFilterParts.length > 0
+    ? 'Export filtered ' + tokensTab + ' items (' + activeFilterParts.join(' · ') + ') as JSON — ignores search box'
+    : 'Export current ' + tokensTab + ' view as JSON';
+
   const header = '<div style="display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--dm-separator-strong);flex-shrink:0;background:var(--dm-bg);">' +
     '<button data-dm-action="close-tokens" style="background:none;border:none;color:var(--dm-text-secondary);cursor:pointer;display:flex;padding:2px;" title="Back">' + icon('chevronLeft', 14) + '</button>' +
     '<span style="font-size:13px;font-weight:600;color:var(--dm-text);flex:1;">Design system</span>' +
-    '<label class="dm-token-io-btn dm-token-io-btn-labelled" title="Import design-system JSON">' +
+    '<label class="dm-token-io-btn dm-token-io-btn-labelled" title="Import a Design Mode design-system JSON (applies matching CSS variables)">' +
       icon('upload', 11) + '<span>Import</span>' +
       '<input type="file" accept=".json" data-dm-tokens-import style="display:none;"/></label>' +
-    '<button data-dm-action="tokens-export" class="dm-token-io-btn dm-token-io-btn-labelled" title="Export the detected design system as JSON">' + icon('download', 11) + '<span>Export</span></button>' +
+    '<button data-dm-action="tokens-export" class="dm-token-io-btn dm-token-io-btn-labelled" title="' + escapeAttr(exportTitle) + '">' + icon('download', 11) + '<span>Export</span></button>' +
     '<button data-dm-action="refresh-tokens" class="dm-token-io-btn" title="Rescan the page">' + icon('rotateCw', 11) + '</button>' +
     '</div>';
 
@@ -6499,12 +6578,20 @@ function renderTokensView(): string {
     // wants to switch between sit at the top of the list.
     const sorted = Array.from(declaredScopes.values()).sort((a, b) =>
       Number(b.scope.active) - Number(a.scope.active) || b.count - a.count);
-    const opts = ['<option value="all"' + (tokenScopeFilter === 'all' ? ' selected' : '') + '>All scopes</option>'];
+    const opts = ['<option value="all"' + (tokenScopeFilter === 'all' ? ' selected' : '') + '>All themes &amp; scopes (' + declaredScopes.size + ')</option>'];
+    let selectedScopeMeta: ReturnType<typeof formatScopeMeta> | null = null;
     for (const { scope: s, count } of sorted) {
-      const label = s.selector + ' · ' + count + (s.active ? '' : ' · inactive');
-      opts.push('<option value="' + escapeAttr(s.selector) + '"' + (tokenScopeFilter === s.selector ? ' selected' : '') + '>' + escapeAttr(label) + '</option>');
+      const meta = formatScopeMeta(s.selector, s.active, count);
+      if (tokenScopeFilter === s.selector) selectedScopeMeta = meta;
+      opts.push('<option value="' + escapeAttr(s.selector) + '"' + (tokenScopeFilter === s.selector ? ' selected' : '') + '>' + escapeAttr(meta.optionLabel) + '</option>');
     }
-    return '<select class="dm-select" data-dm-token-scope-filter style="width:100%;font-size:10px;">' + opts.join('') + '</select>';
+    const scopeHint = selectedScopeMeta && !selectedScopeMeta.statusText.startsWith('active')
+      ? '<div class="dm-tokens-scope-hint">Viewing inactive scope <code>' + escapeAttr(selectedScopeMeta.selector) + '</code> — edits take effect when that theme is active.</div>'
+      : '';
+    return '<div style="display:flex;flex-direction:column;gap:4px;">' +
+      '<select class="dm-select" data-dm-token-scope-filter title="Filter variables by theme or selector scope" style="width:100%;font-size:10px;">' + opts.join('') + '</select>' +
+      scopeHint +
+    '</div>';
   })();
 
   // Chrome row (chips + search + checkbox) shown on every tab so the
@@ -6523,9 +6610,9 @@ function renderTokensView(): string {
   // Tab strip — Declared / Detected / Defined. Sticky-pin-style so it
   // stays visible while the body scrolls.
   const tabStrip = (() => {
-    const tab = (key: TokensTab, label: string, count: number) => {
+    const tab = (key: TokensTab, label: string, count: number, title: string) => {
       const active = tokensTab === key;
-      return '<button class="dm-segmented-item" data-dm-action="switch-tokens-tab" data-tokens-tab="' + key + '" data-active="' + (active ? 'true' : 'false') + '">' +
+      return '<button class="dm-segmented-item" data-dm-action="switch-tokens-tab" data-tokens-tab="' + key + '" data-active="' + (active ? 'true' : 'false') + '" title="' + escapeAttr(title) + '">' +
         '<span>' + escapeAttr(label) + '</span>' +
         '<span class="dm-tokens-tab-count">' + count + '</span>' +
       '</button>';
@@ -6533,12 +6620,19 @@ function renderTokensView(): string {
     const declaredCount = ds.tokens.length;
     const detectedCount = ds.scales.spacing.length + ds.scales.radius.length + ds.scales.fontSize.length + ds.scales.shadow.length;
     const definedCount = customPresets.length;
+    const tabHint =
+      tokensTab === 'declared'
+        ? 'CSS variables from stylesheets — edit values, pick colours, or re-link var(--…) aliases.'
+        : tokensTab === 'detected'
+          ? 'Repeated raw values on elements — replace hardcoded values with declared tokens.'
+          : 'Reusable multi-property styles saved from inspected elements.';
     return '<div class="dm-tokens-tabs" style="background:var(--dm-bg);">' +
       '<div class="dm-segmented">' +
-        tab('declared', 'Declared', declaredCount) +
-        tab('detected', 'Detected', detectedCount) +
-        tab('defined', 'Defined', definedCount) +
+        tab('declared', 'Declared', declaredCount, 'Stylesheet CSS variables (editable tokens & aliases)') +
+        tab('detected', 'Detected', detectedCount, 'Repeated hardcoded values extracted from the page') +
+        tab('defined', 'Defined', definedCount, 'User-saved multi-property style presets') +
       '</div>' +
+      '<div class="dm-tokens-tab-hint">' + escapeAttr(tabHint) + '</div>' +
     '</div>';
   })();
 
@@ -6624,6 +6718,20 @@ function renderTokensView(): string {
   };
 
   // ── Declared body ──
+  const resolveTokenValFor = (cssVar: string, scopeSel: string): string => {
+    const k = tokenEditKey(scopeSel, cssVar);
+    if (editedTokens.has(k)) {
+      const ev = editedTokens.get(k)!;
+      const ref = parseTokenReference(ev);
+      if (ref?.kind === 'alias' && ref.targetVar !== cssVar) return resolveTokenValFor(ref.targetVar, scopeSel) || ev;
+      return ev;
+    }
+    const found = ds.tokens.find(tk => tk.cssVar === cssVar);
+    if (!found) return '';
+    const v = found.variants.find(vr => vr.scope.selector === scopeSel) || found.variants[0];
+    return (v?.resolvedValue || v?.value || found.resolvedValue || found.value || '').trim();
+  };
+
   const renderDeclaredRow = (t: DesignToken) => {
     // With a scope selected, the row shows (and edits) that scope's own
     // declaration — the same token carries a different value per theme.
@@ -6632,32 +6740,141 @@ function renderTokensView(): string {
       : undefined;
     const scope = variant ? variant.scope : t.scope;
     const scopeSel = scope.selector;
-    const edited = editedTokens.has(tokenEditKey(scopeSel, t.cssVar));
-    const baseValue = variant ? (variant.resolvedValue || variant.value) : (t.resolvedValue || t.value);
-    const displayValue = edited ? editedTokens.get(tokenEditKey(scopeSel, t.cssVar))! : baseValue;
-    const swatch = renderSwatch(t.group, displayValue);
-    const valueInputAttrs = 'data-dm-token-edit="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" value="' + escapeAttr(displayValue) + '"';
+    const editKey = tokenEditKey(scopeSel, t.cssVar);
+    const edited = editedTokens.has(editKey);
+    const rawDeclared = variant ? variant.value : t.value;
+    const rawResolved = variant ? (variant.resolvedValue || variant.value) : (t.resolvedValue || t.value);
+    const authoredValue = edited ? editedTokens.get(editKey)! : rawDeclared;
+    const aliasInfo = parseTokenReference(authoredValue);
+    const effectiveValue = edited
+      ? (aliasInfo?.kind === 'alias' ? (resolveTokenValFor(aliasInfo.targetVar, scopeSel) || authoredValue) : authoredValue)
+      : (rawResolved || rawDeclared);
+
+    // Humanized colour / unit formatting (Figma Variables / Framer Tokens style).
+    const parsedColor = t.group === 'colour'
+      ? (normaliseToRgba(effectiveValue) || normaliseToRgba(authoredValue))
+      : null;
+    const formattedColor = parsedColor ? formatRgbaDisplay(parsedColor, colorFormat) : null;
+    const swatchCss = formattedColor
+      ? (parsedColor![3] < 0.995
+          ? `rgba(${Math.round(parsedColor![0])}, ${Math.round(parsedColor![1])}, ${Math.round(parsedColor![2])}, ${Math.round(parsedColor![3] * 100) / 100})`
+          : formattedColor.hexOpaque)
+      : (safeCssColor(effectiveValue) || effectiveValue);
+
+    const colorProp = encodeTokenColorProp(scopeSel, t.cssVar);
+    const colorPickerOpen = activeColorPickerProp === colorProp;
+    const swatch = t.group === 'colour'
+      ? '<button type="button" class="dm-token-swatch-btn" data-dm-color-trigger="' + escapeAttr(colorProp) + '" data-open="' + (colorPickerOpen ? 'true' : 'false') + '" title="Pick colour or re-link token (' + escapeAttr(authoredValue) + ')" style="background:' + escapeAttr(swatchCss) + ';"></button>'
+      : renderSwatch(t.group, effectiveValue);
+
+    const aliasOpen = tokenAliasPickerKey === editKey;
+    const detachLiteral = (() => {
+      if (formattedColor) return parsedColor![3] < 0.995 ? swatchCss : formattedColor.hexOpaque;
+      return effectiveValue;
+    })();
+
+    // Distinguish pure alias (`var(--target)`) from derived expressions & direct values.
+    let valueControlHtml = '';
+    if (aliasInfo?.kind === 'alias') {
+      const targetPreview = formattedColor
+        ? formattedColor.text + (formattedColor.alphaPct != null ? ' · ' + formattedColor.alphaPct + '%' : '')
+        : (effectiveValue && effectiveValue !== authoredValue ? effectiveValue : 'alias');
+      valueControlHtml = '<div class="dm-token-value-wrap">' +
+        '<button type="button" class="dm-token-alias-btn" data-dm-token-alias-trigger="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" title="' + escapeAttr('Points to ' + aliasInfo.targetVar + (targetPreview !== 'alias' ? ' (' + targetPreview + ')' : '') + ' — click to switch variable, inspect source, or detach') + '">' +
+          '<span style="color:var(--dm-accent);flex-shrink:0;display:flex;">' + icon('link2', 10) + '</span>' +
+          '<span class="dm-token-alias-target">' + escapeAttr(aliasInfo.targetVar) + '</span>' +
+          (targetPreview !== 'alias' ? '<span class="dm-token-alias-resolved">' + escapeAttr(targetPreview) + '</span>' : '') +
+        '</button>' +
+      '</div>';
+    } else {
+      let displayInput = effectiveValue;
+      let extraChip = '';
+      if (formattedColor) {
+        displayInput = formattedColor.text;
+        if (formattedColor.alphaPct != null) {
+          extraChip = '<span class="dm-token-alpha-chip" title="Opacity: ' + formattedColor.alphaPct + '%">' + formattedColor.alphaPct + '%</span>';
+        }
+      } else if (aliasInfo?.kind === 'formula' && effectiveValue && effectiveValue !== authoredValue) {
+        displayInput = authoredValue;
+        extraChip = '<span class="dm-token-alpha-chip" title="Computed value: ' + escapeAttr(effectiveValue) + '">' + escapeAttr(effectiveValue) + '</span>';
+      } else {
+        const remM = authoredValue.trim().match(/^(-?[\d.]+)rem$/i);
+        if (remM && isFinite(parseFloat(remM[1]))) {
+          const px = Math.round(parseFloat(remM[1]) * remRootPx * 100) / 100;
+          extraChip = '<span class="dm-token-alpha-chip" title="Equals ' + px + 'px at ' + remRootPx + 'px root">' + px + 'px</span>';
+        }
+      }
+      const rawHint = authoredValue !== displayInput ? 'Declared CSS: ' + authoredValue + ' — ' : '';
+      const valueInputAttrs = 'data-dm-token-edit="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" value="' + escapeAttr(displayInput) + '" title="' + escapeAttr(rawHint + 'Edit token value') + '"';
+      valueControlHtml = '<div class="dm-token-value-wrap">' +
+        '<input class="dm-input dm-token-value" type="text" ' + valueInputAttrs + ' />' +
+        extraChip +
+      '</div>';
+    }
+
     const usageCount = usageCountFor(t);
     const usageLabel = usageCount > 0 ? '×' + usageCount + ' uses' : 'unused';
     const usageTitle = usageCount > 0
       ? 'Highlight ' + usageCount + ' element' + (usageCount === 1 ? '' : 's') + ' using this token'
       : 'No on-page consumers — declared but never resolved on this page';
-    // Scope chip on anything not declared at :root, so the user can see
-    // which theme / component the value they're editing belongs to.
+    const scopeMeta = formatScopeMeta(scopeSel, scope.active);
     const scopeChip = scopeSel !== ':root'
-      ? '<span class="dm-token-scope-chip" data-inactive="' + (scope.active ? 'false' : 'true') + '" title="Declared on ' + escapeAttr(scopeSel) + (scope.active ? '' : ' — not active on this page') + '">' + escapeAttr(scopeSel) + '</span>'
+      ? '<span class="dm-token-scope-chip" data-inactive="' + (scope.active ? 'false' : 'true') + '" title="Declared on ' + escapeAttr(scopeSel) + ' (' + escapeAttr(scopeMeta.statusText) + ')">' + escapeAttr(scopeMeta.chipLabel) + '</span>'
       : '';
     const focused = tokensFocusVar === t.cssVar;
+
+    const inlineColorPopover = colorPickerOpen
+      ? '<div style="padding:0 12px 6px 38px;">' + renderColorPanel(colorProp, effectiveValue, false) + '</div>'
+      : '';
+
+    const inlineAliasPopover = (aliasOpen && aliasInfo?.kind === 'alias')
+      ? (() => {
+          const aq = tokenAliasSearch.trim().toLowerCase();
+          const candidates = ds.tokens.filter(cand =>
+            cand.cssVar !== t.cssVar &&
+            (cand.group === t.group || t.group === 'other') &&
+            (!aq || cand.cssVar.toLowerCase().includes(aq) || (cand.resolvedValue || cand.value).toLowerCase().includes(aq))
+          );
+          const candidateRows = candidates.length > 0
+            ? candidates.slice(0, 40).map(cand => {
+                const cv = resolveTokenValFor(cand.cssVar, scopeSel) || cand.resolvedValue || cand.value;
+                const candRgba = t.group === 'colour' ? normaliseToRgba(cv) : null;
+                const candLabel = candRgba
+                  ? formatRgbaDisplay(candRgba, colorFormat).text
+                  : cv;
+                const isSelected = cand.cssVar === aliasInfo.targetVar;
+                return '<button type="button" data-dm-token-alias-pick="' + escapeAttr(cand.cssVar) + '" data-dm-token-for="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" style="width:100%;display:flex;align-items:center;gap:6px;padding:4px 8px;border:none;background:' + (isSelected ? 'var(--dm-accent-bg)' : 'transparent') + ';color:var(--dm-text);font-family:inherit;font-size:10px;cursor:pointer;text-align:left;">' +
+                  renderSwatch(cand.group, cv) +
+                  '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(cand.cssVar) + '</span>' +
+                  '<span style="font-size:9px;color:var(--dm-text-dim);max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(candLabel) + '</span>' +
+                  (isSelected ? '<span style="color:var(--dm-accent);display:flex;flex-shrink:0;">' + icon('check', 10) + '</span>' : '') +
+                '</button>';
+              }).join('')
+            : '<div style="padding:10px;font-size:10px;color:var(--dm-text-dim);text-align:center;">No matching ' + escapeAttr(t.group) + ' variables</div>';
+
+          return '<div class="dm-token-alias-popover" data-dm-token-alias-popover="' + escapeAttr(t.cssVar) + '">' +
+            '<div style="display:flex;align-items:center;gap:4px;padding:6px 8px;border-bottom:1px solid var(--dm-separator);">' +
+              '<input type="text" class="dm-input" data-dm-token-alias-search value="' + escapeAttr(tokenAliasSearch) + '" placeholder="Switch alias target…" style="flex:1;font-size:10px;padding:3px 6px;"/>' +
+              '<button type="button" class="dm-token-io-btn dm-token-io-btn-labelled" data-dm-token-alias-jump="' + escapeAttr(aliasInfo.targetVar) + '" title="Go to ' + escapeAttr(aliasInfo.targetVar) + ' to edit the base token">Go to source</button>' +
+              '<button type="button" class="dm-token-io-btn dm-token-io-btn-labelled" data-dm-token-alias-detach="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" data-dm-token-detach-val="' + escapeAttr(detachLiteral) + '" title="Detach alias and edit as custom value">Detach</button>' +
+            '</div>' +
+            '<div style="max-height:180px;overflow-y:auto;">' + candidateRows + '</div>' +
+          '</div>';
+        })()
+      : '';
+
     return '<div class="dm-token-row" data-dm-token-row="' + escapeAttr(t.cssVar) + '"' + (focused ? ' data-dm-token-focused="true"' : '') + '>' +
       swatch +
-      '<span class="dm-token-name" title="' + escapeAttr(t.cssVar) + '">' + escapeAttr(t.cssVar) + '</span>' +
+      '<span class="dm-token-name" title="' + escapeAttr(t.cssVar + (rawDeclared ? ' = ' + rawDeclared : '')) + '">' + escapeAttr(t.cssVar) + '</span>' +
       scopeChip +
-      '<input class="dm-input dm-token-value" type="text" ' + valueInputAttrs + ' />' +
+      valueControlHtml +
       '<button class="dm-token-uses" data-dm-token-find-uses="' + escapeAttr(t.cssVar) + '" data-unused="' + (usageCount === 0 ? 'true' : 'false') + '" data-active="' + (tokenUsesActiveVar === t.cssVar ? 'true' : 'false') + '" title="' + escapeAttr(tokenUsesActiveVar === t.cssVar ? 'Click to hide highlights' : usageTitle) + '">' + usageLabel + '</button>' +
       (edited
         ? '<button class="dm-token-reset" data-dm-token-reset="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" title="Restore original value">' + icon('rotateCcw', 10) + '</button>'
         : '<span class="dm-token-reset-placeholder"></span>') +
-      '</div>';
+      '</div>' +
+      inlineColorPopover +
+      inlineAliasPopover;
   };
 
   const componentTokensHtml = componentTokens.length > 0
@@ -11317,15 +11534,22 @@ function setupDelegation() {
         }
         case 'tokens-export': {
           if (!designSystem) break;
-          const payload = {
-            version: 1,
-            kind: 'design-mode-design-system',
+          const exported = buildFilteredDesignSystemExport({
+            ds: designSystem,
+            presets: customPresets,
+            activeTab: tokensTab,
+            tokenFilter,
+            tokenSystemFilter,
+            tokenScopeFilter,
+            tokenUsedOnlyFilter,
+            editedTokens,
             url: pinnedDomain || '',
-            exportedAt: Date.now(),
-            tokens: designSystem.tokens,
-            scales: designSystem.scales,
-          };
-          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+          });
+          if (exported.count === 0) {
+            showCaptureToast('error', 'No matching items to export for the current filters.');
+            break;
+          }
+          const blob = new Blob([JSON.stringify(exported.payload, null, 2)], { type: 'application/json' });
           const url = URL.createObjectURL(blob);
           const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
           const a = document.createElement('a');
@@ -11333,7 +11557,7 @@ function setupDelegation() {
           a.download = 'design-system-' + stamp + '.json';
           a.click();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
-          showCaptureToast('success', 'Exported ' + designSystem.tokens.length + ' tokens.');
+          showCaptureToast('success', 'Exported ' + exported.summary + '.');
           break;
         }
         // v1.2: Computed CSS
@@ -11842,6 +12066,91 @@ function setupDelegation() {
       }));
       return;
     }
+
+    // Tokens panel — toggle alias re-link / jump / detach popover.
+    const aliasTriggerBtn = target.closest<HTMLElement>('[data-dm-token-alias-trigger]');
+    if (aliasTriggerBtn) {
+      const cssVar = aliasTriggerBtn.dataset.dmTokenAliasTrigger!;
+      const scopeSelector = aliasTriggerBtn.dataset.dmTokenScope || ':root';
+      const key = tokenEditKey(scopeSelector, cssVar);
+      tokenAliasPickerKey = tokenAliasPickerKey === key ? null : key;
+      tokenAliasSearch = '';
+      render();
+      if (tokenAliasPickerKey) {
+        setTimeout(() => {
+          const inp = root.querySelector<HTMLInputElement>('[data-dm-token-alias-search]');
+          inp?.focus();
+        }, 0);
+      }
+      return;
+    }
+
+    // Tokens panel — re-link alias to a target CSS variable (`var(--target)`).
+    const aliasPickBtn = target.closest<HTMLElement>('[data-dm-token-alias-pick]');
+    if (aliasPickBtn) {
+      const targetVar = aliasPickBtn.dataset.dmTokenAliasPick!;
+      const cssVar = aliasPickBtn.dataset.dmTokenFor!;
+      const scopeSelector = aliasPickBtn.dataset.dmTokenScope || ':root';
+      const nextVal = 'var(' + targetVar + ')';
+      editedTokens.set(tokenEditKey(scopeSelector, cssVar), nextVal);
+      tokenAliasPickerKey = null;
+      tokenAliasSearch = '';
+      runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar, value: nextVal, scopeSelector }, operation).then((r: any) => {
+        if (r?.tokenChanges) tokenChanges = r.tokenChanges;
+        if (r?.undoCount != null) undoCount = r.undoCount;
+        if (r?.redoCount != null) redoCount = r.redoCount;
+        designSystem = null;
+        return refreshDesignSystem(true, operation);
+      }));
+      return;
+    }
+
+    // Tokens panel — jump from an alias pill to the source base token row.
+    const aliasJumpBtn = target.closest<HTMLElement>('[data-dm-token-alias-jump]');
+    if (aliasJumpBtn) {
+      const targetVar = aliasJumpBtn.dataset.dmTokenAliasJump!;
+      tokenAliasPickerKey = null;
+      tokenAliasSearch = '';
+      tokenSystemFilter = null;
+      tokenSearch = '';
+      const targetTok = designSystem?.tokens.find(tk => tk.cssVar === targetVar);
+      if (targetTok && tokenFilter !== 'all' && targetTok.group !== tokenFilter) tokenFilter = 'all';
+      if (targetTok && tokenScopeFilter !== 'all' && !targetTok.scopes.includes(tokenScopeFilter)) tokenScopeFilter = 'all';
+      if (targetTok && targetTok.scope.kind === 'component') componentTokensOpen = true;
+      tokensFocusVar = targetVar;
+      render();
+      setTimeout(() => {
+        const row = root.querySelector<HTMLElement>('[data-dm-token-row="' + CSS.escape(targetVar) + '"]');
+        row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }, 0);
+      return;
+    }
+
+    // Tokens panel — detach alias (`var(--x)`) into an editable literal value.
+    const aliasDetachBtn = target.closest<HTMLElement>('[data-dm-token-alias-detach]');
+    if (aliasDetachBtn) {
+      const cssVar = aliasDetachBtn.dataset.dmTokenAliasDetach!;
+      const scopeSelector = aliasDetachBtn.dataset.dmTokenScope || ':root';
+      const literalVal = aliasDetachBtn.dataset.dmTokenDetachVal || '';
+      const tok = designSystem?.tokens.find(t => t.cssVar === cssVar);
+      const originalDeclared = tok?.variants.find(v => v.scope.selector === scopeSelector)?.value ?? tok?.value ?? '';
+      const commitVal = tok?.group === 'colour' ? formatEditedColorForToken(literalVal, originalDeclared) : literalVal;
+      editedTokens.set(tokenEditKey(scopeSelector, cssVar), commitVal);
+      tokenAliasPickerKey = null;
+      tokenAliasSearch = '';
+      runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar, value: commitVal, scopeSelector }, operation).then((r: any) => {
+        if (r?.tokenChanges) tokenChanges = r.tokenChanges;
+        if (r?.undoCount != null) undoCount = r.undoCount;
+        if (r?.redoCount != null) redoCount = r.redoCount;
+        render();
+        setTimeout(() => {
+          const inp = root.querySelector<HTMLInputElement>('[data-dm-token-edit="' + CSS.escape(cssVar) + '"][data-dm-token-scope="' + CSS.escape(scopeSelector) + '"]');
+          inp?.focus();
+          inp?.select();
+        }, 0);
+      }));
+      return;
+    }
     // Tokens panel — "uses" badge highlights every element on the page that
     // resolves to this token via the existing multi-select overlay system.
     const findUsesBtn = target.closest<HTMLElement>('[data-dm-token-find-uses]');
@@ -12038,7 +12347,8 @@ function setupDelegation() {
       // <button> (no .select() / .value), so we query the hex input by its
       // data attribute instead.
       setTimeout(() => {
-        const inp = root.querySelector<HTMLInputElement>('input[data-dm-color-hex="' + prop + '"]');
+        const selProp = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(prop) : prop;
+        const inp = root.querySelector<HTMLInputElement>('input[data-dm-color-hex="' + selProp + '"]');
         if (inp) {
           inp.focus();
           inp.select();
@@ -12071,6 +12381,11 @@ function setupDelegation() {
       tokenPickerProp = null;
       tokensDropdownProp = null;
       inlineTokenSearch = '';
+      render();
+    }
+    if (tokenAliasPickerKey && !target.closest('[data-dm-token-alias-popover]') && !target.closest('[data-dm-token-alias-trigger]')) {
+      tokenAliasPickerKey = null;
+      tokenAliasSearch = '';
       render();
     }
     // Click outside the multi-var shadow chip menu closes it.
@@ -13323,20 +13638,26 @@ function setupDelegation() {
           return;
         }
         const incoming = Array.isArray(parsed.tokens) ? parsed.tokens : [];
-        const declared = new Set((designSystem?.tokens || []).map(t => t.cssVar));
+        const declaredByVar = new Map((designSystem?.tokens || []).map(t => [t.cssVar, t]));
         let applied = 0;
         let skipped = 0;
         for (const t of incoming) {
           if (!t || typeof t.cssVar !== 'string' || typeof t.value !== 'string') { skipped++; continue; }
-          if (!declared.has(t.cssVar)) { skipped++; continue; }
-          const scopeSelector = (designSystem?.tokens || []).find(d => d.cssVar === t.cssVar)?.scope.selector || ':root';
-          editedTokens.set(tokenEditKey(scopeSelector, t.cssVar), t.resolvedValue || t.value);
-          runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar: t.cssVar, value: t.resolvedValue || t.value, scopeSelector }));
+          const existingTok = declaredByVar.get(t.cssVar);
+          if (!existingTok) { skipped++; continue; }
+          const importedScope = typeof t.scope?.selector === 'string' && existingTok.scopes.includes(t.scope.selector)
+            ? t.scope.selector
+            : existingTok.scope.selector || ':root';
+          const nextVal = t.resolvedValue || t.value;
+          editedTokens.set(tokenEditKey(importedScope, t.cssVar), nextVal);
+          runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar: t.cssVar, value: nextVal, scopeSelector: importedScope }));
           applied++;
         }
         showCaptureToast(applied > 0 ? 'success' : 'error',
-          'Applied ' + applied + ' token' + (applied === 1 ? '' : 's') +
-          (skipped > 0 ? ' (' + skipped + ' skipped — not declared on this page)' : ''));
+          incoming.length === 0
+            ? 'No CSS variable entries in this export file (Detected scales and Saved styles are read-only on import).'
+            : 'Applied ' + applied + ' token' + (applied === 1 ? '' : 's') +
+              (skipped > 0 ? ' (' + skipped + ' skipped — not declared on this page)' : ''));
         designSystem = null;
         runInspectorAction(refreshDesignSystem());
       };
@@ -14258,6 +14579,22 @@ function setupDelegation() {
       return;
     }
 
+    // Tokens panel — filter alias candidates inside the re-link popover.
+    const aliasSearchInp = target.closest<HTMLInputElement>('[data-dm-token-alias-search]');
+    if (aliasSearchInp) {
+      tokenAliasSearch = aliasSearchInp.value;
+      const cursorPos = aliasSearchInp.selectionStart;
+      render();
+      setTimeout(() => {
+        const inp = root.querySelector<HTMLInputElement>('[data-dm-token-alias-search]');
+        if (inp) {
+          inp.focus();
+          if (cursorPos != null) inp.setSelectionRange(cursorPos, cursorPos);
+        }
+      }, 0);
+      return;
+    }
+
     // Tokens panel — edit a CSS variable's value. We commit on every
     // keystroke so the page repaints live (the user sees consumers
     // shift as they type). Reset is available beside each edited token.
@@ -14265,9 +14602,12 @@ function setupDelegation() {
     if (tokenEditInput) {
       const cssVar = tokenEditInput.dataset.dmTokenEdit!;
       const scopeSelector = tokenEditInput.dataset.dmTokenScope || ':root';
-      const newValue = tokenEditInput.value;
-      editedTokens.set(tokenEditKey(scopeSelector, cssVar), newValue);
-      runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar, value: newValue, scopeSelector }).then((r: any) => {
+      const rawTyped = tokenEditInput.value;
+      const tok = designSystem?.tokens.find(t => t.cssVar === cssVar);
+      const originalDeclared = tok?.variants.find(v => v.scope.selector === scopeSelector)?.value ?? tok?.value ?? '';
+      const commitVal = tok?.group === 'colour' ? formatEditedColorForToken(rawTyped, originalDeclared) : rawTyped;
+      editedTokens.set(tokenEditKey(scopeSelector, cssVar), commitVal);
+      runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar, value: commitVal, scopeSelector }).then((r: any) => {
         if (r?.tokenChanges) tokenChanges = r.tokenChanges;
         if (r?.undoCount != null) undoCount = r.undoCount;
         if (r?.redoCount != null) redoCount = r.redoCount;

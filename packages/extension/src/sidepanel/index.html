@@ -673,6 +673,21 @@
       font-size: 9px;
       opacity: 0.7;
     }
+    .dm-tokens-tab-hint {
+      margin-top: 5px;
+      font-size: 10px;
+      line-height: 1.4;
+      color: var(--dm-text-dim);
+    }
+    .dm-tokens-scope-hint {
+      font-size: 9px;
+      line-height: 1.35;
+      color: var(--dm-text-dim);
+      padding: 4px 7px;
+      border-radius: 4px;
+      background: var(--dm-bg-secondary);
+      border: 1px solid var(--dm-separator);
+    }
     .dm-tokens-empty {
       text-align: center;
       padding: 32px 16px;
@@ -903,6 +918,76 @@
       cursor: pointer;
     }
     .dm-token-reset-placeholder { flex-shrink: 0; width: 20px; height: 20px; }
+    .dm-token-swatch-btn {
+      width: 20px;
+      height: 20px;
+      border-radius: 4px;
+      border: 1px solid var(--dm-separator-strong);
+      flex-shrink: 0;
+      padding: 0;
+      cursor: pointer;
+      background: transparent;
+      transition: transform 0.1s ease, border-color 0.12s ease;
+    }
+    .dm-token-swatch-btn:hover { border-color: var(--dm-accent); transform: scale(1.06); }
+    .dm-token-swatch-btn[data-open="true"] {
+      outline: 2px solid var(--dm-accent);
+      outline-offset: 1px;
+    }
+    .dm-token-value-wrap {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .dm-token-alias-btn {
+      flex: 1;
+      min-width: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 24px;
+      padding: 0 7px;
+      border-radius: 4px;
+      border: 1px solid var(--dm-accent-border);
+      background: var(--dm-accent-bg);
+      color: var(--dm-text);
+      font-family: inherit;
+      font-size: 10px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .dm-token-alias-btn:hover { border-color: var(--dm-accent); }
+    .dm-token-alias-target {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--dm-accent);
+      font-weight: 500;
+    }
+    .dm-token-alias-resolved {
+      flex-shrink: 0;
+      font-size: 9px;
+      color: var(--dm-text-muted);
+    }
+    .dm-token-alpha-chip {
+      flex-shrink: 0;
+      font-size: 9px;
+      color: var(--dm-text-muted);
+      background: var(--dm-bg-tertiary, var(--dm-bg-secondary));
+      border: 1px solid var(--dm-separator);
+      border-radius: 3px;
+      padding: 1px 4px;
+    }
+    .dm-token-alias-popover {
+      margin: 2px 12px 6px 38px;
+      background: var(--dm-bg-secondary);
+      border: 1px solid var(--dm-separator-strong);
+      border-radius: 6px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+      overflow: hidden;
+    }
     .dm-token-count {
       flex-shrink: 0;
       margin-left: auto;
