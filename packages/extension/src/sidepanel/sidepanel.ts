@@ -89,18 +89,17 @@ function safeCssColor(v: string): string {
   const t = v.trim();
   if (!t || t.length > 200) return '';
   // Hex #rgb / #rgba / #rrggbb / #rrggbbaa
-  if (/^#[0-9a-f]{3,8}$/i.test(t)) return t;
+  if (/^#[0-9a-f]{3,8}$/i.test(t)) return escapeAttr(t);
   // CSS named colours / global keywords
-  if (/^(transparent|currentcolor|inherit|initial|unset|revert|revert-layer|none)$/i.test(t)) return t;
-  if (/^[a-z]+$/i.test(t)) return t;
+  if (/^(transparent|currentcolor|inherit|initial|unset|revert|revert-layer|none)$/i.test(t)) return escapeAttr(t);
+  if (/^[a-z]+$/i.test(t)) return escapeAttr(t);
   // Functional colour syntaxes — strict whole-string match, no
-  // semicolons allowed inside the args (CSS doesn't need ; in any
-  // colour function, so this is a tight exfil guard).
-  if (/^(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix)\([^;{}]+\)$/i.test(t)) return t;
+  // semicolons, quotes, angle brackets, or backslashes allowed inside the args.
+  if (/^(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix)\([^;"'<>\\{}]+\)$/i.test(t)) return escapeAttr(t);
   // Bare shadcn/Tailwind v3 HSL triplet (`222.2 84% 4.9%`).
-  if (isBareHslTriplet(t)) return `hsl(${t})`;
-  // var(--token, fallback) — token name + optional fallback (no ;).
-  if (/^var\(--[a-z0-9_-]+(\s*,\s*[^;{}]+)?\)$/i.test(t)) return t;
+  if (isBareHslTriplet(t)) return escapeAttr(`hsl(${t})`);
+  // var(--token, fallback) — token name + optional fallback (no ; or HTML/attribute meta-characters).
+  if (/^var\(--[a-z0-9_-]+(\s*,\s*[^;"'<>\\{}]+)?\)$/i.test(t)) return escapeAttr(t);
   return '';
 }
 

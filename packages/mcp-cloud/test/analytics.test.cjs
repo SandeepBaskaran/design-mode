@@ -112,7 +112,8 @@ test('mcp-cloud captures initialize, tools/list, and tools/call while scrubbing 
   process.env.POSTHOG_PROJECT_TOKEN = 'phc_test_cloud_token_123456';
   const capturedBatches = [];
   globalThis.fetch = async (url, init) => {
-    if (String(url).startsWith('https://us.i.posthog.com')) {
+    const parsedUrl = new URL(String(url));
+    if (parsedUrl.protocol === 'https:' && parsedUrl.hostname === 'us.i.posthog.com') {
       const body = decodeBody(init?.body);
       capturedBatches.push(body);
       const results = {};
