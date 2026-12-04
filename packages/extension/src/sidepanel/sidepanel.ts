@@ -802,8 +802,13 @@ function parseNumeric(val: string): { num: number; unit: string } | null {
   // Accept scientific notation (e.g. `1.67772e-14px`) — a computed radius
   // resolved from a percentage / transform can come back in exponent form,
   // which used to fail the match and pass through raw as `1.67772e-`.
-  const m = val.match(/^(-?[\d.]+(?:[eE][-+]?\d+)?)\s*(px|rem|em|%|vw|vh|vmin|vmax|ch|ex|deg|s|ms)?$/);
-  if (m) return { num: parseFloat(m[1]), unit: m[2] || '' };
+  const m = val.match(/^(-?[\d.]+(?:[eE][-+]?\d+)?)\s*(px|rem|em|%|vw|vh|vmin|vmax|ch|ex|pt|deg|s|ms|fr)?$/);
+  if (m) {
+    const raw = parseFloat(m[1]);
+    if (!Number.isFinite(raw)) return null;
+    const rounded = Math.round(raw * 100) / 100;
+    return { num: Object.is(rounded, -0) ? 0 : rounded, unit: m[2] || '' };
+  }
   return null;
 }
 
@@ -2112,6 +2117,15 @@ async function applyAttribute(elementId: string, attributeName: string, value: s
   operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SET_ATTRIBUTE', elementId, attributeName, value }, operation)); if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.undoCount != null) undoCount = res.undoCount; if (res.redoCount != null) redoCount = res.redoCount; render(); }
 async function domAction(action: string, operation = beginInspectorOperation()) {
   operation.assertCurrent();
+  if (action === 'duplicate' && multiSelectIds.length >= 2) {
+    for (const id of [...multiSelectIds]) {
+      await operation.wait(send({ type: 'SP_DOM_ACTION', action: 'duplicate', elementId: id }, operation));
+    }
+    await operation.wait(refreshDomTree(operation));
+    await operation.wait(refreshChanges(operation));
+    render();
+    return;
+  }
   const elementIds = action === 'delete' && multiSelectIds.length > 0 ? [...multiSelectIds] : undefined;
   const res = await operation.wait(send({ type: 'SP_DOM_ACTION', action, elementIds }, operation));
   if (res.info) info = res.info;
@@ -2162,6 +2176,9 @@ async function handleLayerClick(id: string, e: MouseEvent, operation = beginInsp
   operation.assertCurrent();
   const isShift = !!e.shiftKey;
   const isToggle = !isShift && (layerMultiSelectMode || e.metaKey || e.ctrlKey);
+  if (!multiSelectAnchor && typeof info !== 'undefined' && info?.id) {
+    multiSelectAnchor = info.id;
+  }
   if (isShift && multiSelectAnchor) {
     const visible = getVisibleLayers();
     const ai = visible.findIndex(n => n.id === multiSelectAnchor);
@@ -2247,11 +2264,38 @@ async function downloadMedia(operation = beginInspectorOperation()) {
 }
 async function copySvgMarkup(operation = beginInspectorOperation()) {
   operation.assertCurrent();
-  if (!mediaInfo?.markup) return;
+  if (!mediaInfo) return;
+  const m = mediaInfo;
   let ok = false;
-  try { await operation.wait(navigator.clipboard.writeText(mediaInfo.markup)); ok = true; } catch { operation.assertCurrent(); }
-  trackFeature({ feature: 'media', action: 'copy', media: 'svg', outcome: ok ? 'clipboard_completed' : 'clipboard_failed', ...(ok ? {} : { reason: 'rejected', error_code: 'clipboard_denied' }) });
-  if (ok) flashActionButton('copy-svg-markup', icon('check', 9) + ' Copied');
+  try {
+    if (m.kind === 'svg' && m.markup) {
+      await operation.wait(navigator.clipboard.writeText(m.markup));
+      ok = true;
+    } else if ((m.kind === 'image' || m.kind === 'background') && m.src && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+      try {
+        const resp = await operation.wait(fetch(m.src));
+        const blob = await operation.wait(resp.blob());
+        if (blob.type === 'image/png') {
+          await operation.wait(navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]));
+          ok = true;
+        } else {
+          await operation.wait(navigator.clipboard.writeText(m.src));
+          ok = true;
+        }
+      } catch {
+        operation.assertCurrent();
+        await operation.wait(navigator.clipboard.writeText(m.src));
+        ok = true;
+      }
+    } else if (m.src) {
+      await operation.wait(navigator.clipboard.writeText(m.src));
+      ok = true;
+    }
+  } catch {
+    operation.assertCurrent();
+  }
+  trackFeature({ feature: 'media', action: 'copy', media: m.kind, outcome: ok ? 'clipboard_completed' : 'clipboard_failed', ...(ok ? {} : { reason: 'rejected', error_code: 'clipboard_denied' }) });
+  if (ok) flashActionButton('copy-svg-markup', icon('check', 11) + ' Copied');
 }
 function showCaptureToast(kind: 'success' | 'error', text: string) {
   captureToast = { kind, text };
@@ -3027,6 +3071,57 @@ const SECTION_PROPS: Record<string, string[]> = {
   ],
 };
 
+const MOTION_INERT_DEFAULTS: Record<string, Set<string>> = {
+  transition: new Set(['none', 'all 0s ease 0s', '0s']),
+  transitionProperty: new Set(['all', 'none']),
+  transitionDuration: new Set(['0s', '0ms']),
+  transitionTimingFunction: new Set(['ease']),
+  transitionDelay: new Set(['0s', '0ms']),
+  transitionBehavior: new Set(['normal']),
+  animation: new Set(['none']),
+  animationName: new Set(['none']),
+  animationDuration: new Set(['0s', '0ms']),
+  animationTimingFunction: new Set(['ease']),
+  animationDelay: new Set(['0s', '0ms']),
+  animationIterationCount: new Set(['1']),
+  animationDirection: new Set(['normal']),
+  animationFillMode: new Set(['none']),
+  animationPlayState: new Set(['running']),
+  transform: new Set(['none']),
+  translate: new Set(['none', '0px', '0px 0px']),
+  rotate: new Set(['none', '0deg']),
+  scale: new Set(['none', '1']),
+  offsetPath: new Set(['none']),
+  offsetDistance: new Set(['0%', '0px']),
+  offsetRotate: new Set(['auto', '0deg']),
+  offsetAnchor: new Set(['auto']),
+  offsetPosition: new Set(['auto', 'normal']),
+  viewTransitionName: new Set(['none']),
+  viewTransitionClass: new Set(['none']),
+  animationTimeline: new Set(['auto', 'none']),
+  animationRange: new Set(['normal']),
+  scrollTimelineName: new Set(['none']),
+  scrollTimelineAxis: new Set(['block']),
+  viewTimelineName: new Set(['none']),
+  viewTimelineAxis: new Set(['block']),
+  viewTimelineInset: new Set(['auto']),
+  timelineScope: new Set(['none']),
+};
+
+function isActiveSectionChange(resetKey: string, c: { property: string; newValue?: string; oldValue?: string; state?: string }): boolean {
+  const nextVal = (c.newValue ?? '').trim();
+  if (!nextVal) return false;
+  if (c.oldValue !== undefined && nextVal === (c.oldValue ?? '').trim()) return false;
+  if (resetKey === 'motion' && !c.state) {
+    const inert = MOTION_INERT_DEFAULTS[c.property];
+    const oldTrim = (c.oldValue ?? '').trim();
+    if (inert && inert.has(nextVal) && (!oldTrim || inert.has(oldTrim))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /* ── Shared render helpers ── */
 function sec(title: string, iconName: keyof typeof icons, content: string, defaultOpen = true, actions = ''): string {
   const id = 'dm-sec-' + title.toLowerCase().replace(/[\s&]+/g, '-');
@@ -3041,7 +3136,21 @@ function sec(title: string, iconName: keyof typeof icons, content: string, defau
   let editCount = 0;
   if (resetKey && SECTION_PROPS[resetKey] && info?.id) {
     const propSet = new Set(SECTION_PROPS[resetKey]);
-    editCount = styleChanges.filter(c => c.elementId === info!.id && propSet.has(c.property)).length;
+    const matchingChanges = styleChanges.filter(c =>
+      c.elementId === info!.id &&
+      (propSet.has(c.property) || (resetKey === 'motion' && !!c.state)) &&
+      isActiveSectionChange(resetKey, c)
+    );
+    // If the only remaining motion changes are base transition longhands
+    // (`transitionProperty`, `transitionDuration`, `transitionTimingFunction`, `transitionBehavior`)
+    // that were auto-seeded for a state trigger (Hover/Press/Focus/Appear) which has since been removed,
+    // and the raw Transition editor is not explicitly open, do not count orphaned curve defaults as active motion.
+    const hasStateVariantChanges = matchingChanges.some(c => !!c.state);
+    const TRANSITION_SEED_PROPS = new Set(['transitionProperty', 'transitionDuration', 'transitionTimingFunction', 'transitionBehavior']);
+    const effectiveChanges = (resetKey === 'motion' && !hasStateVariantChanges && !advancedOpen.motion)
+      ? matchingChanges.filter(c => !TRANSITION_SEED_PROPS.has(c.property))
+      : matchingChanges;
+    editCount = effectiveChanges.length;
     if (editCount > 0) {
       resetBtn = '<button class="dm-section-action" data-dm-reset-section="' + escapeAttr(resetKey) + '" title="Reset ' + escapeAttr(title) + ' changes on this element" aria-label="Reset section">' + icon('rotateCcw', 11) + '</button>';
     }
@@ -3094,12 +3203,12 @@ function opacityInput(value: string): string {
 // anything that rounds to zero at 4dp is really zero.
 function fmtNum(n: number): string {
   if (!isFinite(n)) return '0';
-  const rounded = Math.round(n * 10000) / 10000;
+  const rounded = Math.round(n * 100) / 100;
   return rounded === 0 ? '0' : String(rounded);
 }
 
 // Normalise corner-radius length tokens to at most two decimals — real
-// precision like `8.33px` is kept, `8.3336px` reads `8.34px`, and float noise
+// precision like `8.33px` is kept, `8.3336px` reads `8.33px`, and float noise
 // that resolved to `1.67772e-14px` (or the two-token elliptical form) collapses
 // to `0` instead of reaching the display formatter as scientific notation.
 // Non-numeric tokens (`auto`, `calc(...)`) pass through untouched.
@@ -3130,12 +3239,21 @@ function inp(label: string, prop: string, value: string, unit = 'px', badgeProp?
   const badge = renderTokenBadge(bp);
   const overlays = renderTokenOverlays(bp);
   const parsed = parseNumeric(value);
+  const computedRaw = (info?.computedStyles?.[prop] || '').trim();
+  const computedParsed = parseNumeric(computedRaw);
+  const computedFormatted = computedParsed ? fmtNum(computedParsed.num) + (computedParsed.unit || 'px') : computedRaw;
   if (!parsed) {
-    // Non-numeric (e.g. `auto`, `inherit`) — render raw, no unit chip.
+    // Non-numeric (e.g. `auto`, `inherit`, `var(...)`, `calc(...)`) — render raw, no unit chip.
+    const hoverTip = computedFormatted && computedFormatted !== value.trim()
+      ? 'Computed: ' + computedFormatted
+      : (value && value.length > 10 ? value : '');
+    const tipAttrs = hoverTip
+      ? ' data-dm-tip="' + escapeAttr(hoverTip) + '" title="' + escapeAttr(hoverTip) + '"'
+      : '';
     return '<div class="dm-field">' +
       (label ? '<label class="dm-field-label">' + label + '</label>' : '') +
-      '<div class="dm-input-shell">' +
-      '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '"' + (prop === 'zIndex' ? ' data-dm-numeric="1" data-dm-unit="" inputmode="decimal"' : '') + ' value="' + escapeAttr(value) + '"/>' +
+      '<div class="dm-input-shell"' + tipAttrs + '>' +
+      '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '"' + (prop === 'zIndex' ? ' data-dm-numeric="1" data-dm-unit="" inputmode="decimal"' : '') + ' value="' + escapeAttr(value) + '"' + (hoverTip ? ' title="' + escapeAttr(hoverTip) + '"' : '') + '/>' +
       badge +
       '</div>' + overlays + '</div>';
   }
@@ -3144,14 +3262,20 @@ function inp(label: string, prop: string, value: string, unit = 'px', badgeProp?
   // value (the source unit matters more than the caller's hint `unit`).
   const usePxConversion = sourceUnit === 'px' && inputUnit === 'rem';
   const displayVal = usePxConversion
-    ? String(Math.round((parsed.num / remRootPx) * 10000) / 10000)
-    : String(parsed.num);
+    ? fmtNum(parsed.num / remRootPx)
+    : fmtNum(parsed.num);
   const displayUnit = usePxConversion ? 'rem' : sourceUnit;
   const writeUnit = displayUnit;
+  const hoverTip = computedFormatted && (usePxConversion || (computedFormatted !== (displayVal + displayUnit)))
+    ? 'Computed: ' + computedFormatted
+    : '';
+  const tipAttrs = hoverTip
+    ? ' data-dm-tip="' + escapeAttr(hoverTip) + '" title="' + escapeAttr(hoverTip) + '"'
+    : '';
   return '<div class="dm-field">' +
     (label ? '<label class="dm-field-label">' + label + '</label>' : '') +
-    '<div class="dm-input-shell">' +
-    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(writeUnit) + '" inputmode="decimal" value="' + escapeAttr(displayVal) + '"/>' +
+    '<div class="dm-input-shell"' + tipAttrs + '>' +
+    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(writeUnit) + '" inputmode="decimal" value="' + escapeAttr(displayVal) + '"' + (hoverTip ? ' title="' + escapeAttr(hoverTip) + '"' : '') + '/>' +
     badge +
     '<span class="dm-input-unit">' + displayUnit + '</span>' +
     '</div>' + overlays + '</div>';
@@ -3340,27 +3464,32 @@ function sizeInput(label: string, prop: 'width' | 'height', resolvedValue: strin
   }
   const hint = view.computedHint;
   const isFixed = mode === 'fixed' && view.editable;
-  const readonlyTitle = !view.known
-    ? 'Authored size unknown — computed ' + hint
-    : 'Authored ' + (view.authoredText || mode) + ' · computed ' + hint;
+  const hoverComputedTip = hint
+    ? (!view.known
+        ? 'Authored size unknown — Computed: ' + hint
+        : 'Computed: ' + hint + (view.authoredText && view.authoredText !== hint ? ' (' + view.authoredText + ')' : ''))
+    : '';
+  const tipAttrs = hoverComputedTip
+    ? ' data-dm-tip="' + escapeAttr(hoverComputedTip) + '" title="' + escapeAttr(hoverComputedTip) + '"'
+    : '';
   const valueCell = isFixed
-    ? '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(writeUnit) + '" inputmode="decimal" value="' + escapeAttr(displayValue) + '" title="' + escapeAttr(readonlyTitle) + '"/>'
-    : '<span class="dm-input-readonly" data-dm-size-readonly="' + prop + '" data-dm-size-authored="' + escapeAttr(view.authoredText || '') + '" title="' + escapeAttr(readonlyTitle) + '">' + escapeAttr(displayValue) + '</span>';
+    ? '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(writeUnit) + '" inputmode="decimal" value="' + escapeAttr(displayValue) + '"' + tipAttrs + '/>'
+    : '<span class="dm-input-readonly" data-dm-size-readonly="' + prop + '" data-dm-size-authored="' + escapeAttr(view.authoredText || '') + '"' + tipAttrs + '>' + escapeAttr(displayValue) + '</span>';
   const unitLabel = isFixed ? displayUnit : '';
   return '<div class="dm-field">' +
     '<label class="dm-field-label">' + label + '</label>' +
-    '<div class="dm-input-shell">' +
+    '<div class="dm-input-shell" data-dm-computed-size="' + prop + '"' + tipAttrs + '>' +
     valueCell +
     renderTokenBadge(prop) +
-    '<span class="dm-input-unit" title="' + escapeAttr(hint ? 'Computed ' + hint : '') + '">' + escapeAttr(unitLabel) + '</span>' +
-    '<select class="dm-size-mode" data-dm-size-mode="' + prop + '" title="Size mode" aria-label="' + label + ' size mode">' +
+    '<span class="dm-input-unit"' + tipAttrs + '>' + escapeAttr(unitLabel) + '</span>' +
+    '<select class="dm-size-mode" data-dm-size-mode="' + prop + '"' + (hoverComputedTip ? ' data-dm-tip="' + escapeAttr(hoverComputedTip) + '" title="' + escapeAttr('Size mode · ' + hoverComputedTip) + '"' : ' title="Size mode"') + ' aria-label="' + label + ' size mode">' +
       (mode === 'unknown' ? '<option value="unknown" selected>—</option>' : '') +
       '<option value="fixed"' + (mode === 'fixed' ? ' selected' : '') + '>Fixed</option>' +
       '<option value="hug"' + (mode === 'hug' ? ' selected' : '') + '>Hug</option>' +
       '<option value="fill"' + (mode === 'fill' ? ' selected' : '') + '>Fill</option>' +
       '<option value="auto"' + (mode === 'auto' ? ' selected' : '') + '>Auto</option>' +
     '</select>' +
-    '</div>' + (hint ? '<span data-dm-computed-size="' + prop + '" style="display:block;font-size:9px;color:var(--dm-text-muted);padding-top:3px;">Computed: ' + escapeAttr(hint) + '</span>' : '') + renderTokenOverlays(prop) + '</div>';
+    '</div>' + renderTokenOverlays(prop) + '</div>';
 }
 
 // Which distribution property a gap field's "Auto" mode drives. The visible
@@ -3391,19 +3520,30 @@ function gapInput(label: string, field: 'col' | 'row', s: Record<string, string>
   const rawGap = s[prop] || '';
   const fixedVal = rawGap === 'normal' ? '' : rawGap;
   const formatted = formatPxValueForDisplay(fixedVal || '0');
-  const measured = field === 'col' ? info?.childGap?.col : info?.childGap?.row;
-  const autoDisplay = (measured === null || measured === undefined) ? '—' : String(measured);
+  const measuredRaw = field === 'col' ? info?.childGap?.col : info?.childGap?.row;
+  const measured = (typeof measuredRaw === 'number' && Number.isFinite(measuredRaw))
+    ? Math.round(measuredRaw * 100) / 100
+    : null;
+  const autoDisplay = measured === null ? '—' : String(measured);
+  const parsedFixed = parseNumeric(fixedVal || '0px');
+  const computedGapPx = measured !== null
+    ? `${measured}px`
+    : (parsedFixed ? `${parsedFixed.num}${parsedFixed.unit || 'px'}` : '0px');
+  const gapHoverTip = isFixed
+    ? `Computed: ${computedGapPx}`
+    : `Computed: ${computedGapPx} (Auto / space-between)`;
+  const gapTipAttrs = ' data-dm-tip="' + escapeAttr(gapHoverTip) + '" title="' + escapeAttr(gapHoverTip) + '"';
   const labelHtml = '<label style="display:flex;align-items:center;gap:4px;font-size:10px;color:var(--dm-text-muted);text-transform:uppercase;letter-spacing:0.4px;">' + icon(iconName, 11) + ' ' + label + '</label>';
   const valueCell = isFixed
-    ? '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" data-dm-kw="normal" inputmode="decimal" placeholder="0" value="' + escapeAttr(fixedVal ? formatted.display : '') + '"/>'
-    : '<span class="dm-input-readonly" data-dm-gap-readonly="' + prop + '" title="Auto (space-between) — switch to Fixed to enter a value">' + escapeAttr(autoDisplay) + '</span>';
+    ? '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" data-dm-kw="normal" inputmode="decimal" placeholder="0" value="' + escapeAttr(fixedVal ? formatted.display : '') + '"' + gapTipAttrs + '/>'
+    : '<span class="dm-input-readonly" data-dm-gap-readonly="' + prop + '"' + gapTipAttrs + '>' + escapeAttr(autoDisplay) + '</span>';
   const unit = isFixed && fixedVal ? formatted.unit : 'px';
   return '<div class="dm-field">' + labelHtml +
-    '<div class="dm-input-shell">' +
+    '<div class="dm-input-shell"' + gapTipAttrs + '>' +
     valueCell +
     renderTokenBadge(prop) +
     '<span class="dm-input-unit">' + unit + '</span>' +
-    '<select class="dm-size-mode" data-dm-gap-mode="' + field + '" title="Gap mode" aria-label="' + label + ' mode">' +
+    '<select class="dm-size-mode" data-dm-gap-mode="' + field + '"' + gapTipAttrs + ' aria-label="' + label + ' mode">' +
       '<option value="fixed"' + (mode === 'fixed' ? ' selected' : '') + '>Fixed</option>' +
       '<option value="auto"' + (mode === 'auto' ? ' selected' : '') + '>Auto</option>' +
     '</select>' +
@@ -4326,10 +4466,18 @@ function cornerRadiusUniformField(s: Record<string, string>): string {
   const primary = cornerRadiusPrimary(s);
   const isMixed = primary === 'Mixed';
   const formatted = formatPxValueForDisplay(isMixed ? '0px' : clampLenTokens(primary));
+  const tl = clampLenTokens(s.borderTopLeftRadius || '0px');
+  const tr = clampLenTokens(s.borderTopRightRadius || '0px');
+  const br = clampLenTokens(s.borderBottomRightRadius || '0px');
+  const bl = clampLenTokens(s.borderBottomLeftRadius || '0px');
+  const computedSummary = isMixed
+    ? `Computed: ${tl} ${tr} ${br} ${bl}`
+    : `Computed: ${tl}`;
+  const tipAttrs = ' data-dm-tip="' + escapeAttr(computedSummary) + '" title="' + escapeAttr('Corner radius · ' + computedSummary) + '"';
   return '<div class="dm-field">' +
-    '<div class="dm-input-shell" title="Corner radius">' +
+    '<div class="dm-input-shell"' + tipAttrs + '>' +
     '<span class="dm-input-icon">' + icon('maximize', 12) + '</span>' +
-    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="borderRadius" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" placeholder="' + (isMixed ? 'Mixed' : '0') + '" value="' + escapeAttr(isMixed ? '' : formatted.display) + '"/>' +
+    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="borderRadius" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" placeholder="' + (isMixed ? 'Mixed' : '0') + '" value="' + escapeAttr(isMixed ? '' : formatted.display) + '"' + tipAttrs + '/>' +
     renderTokenBadge('borderRadius') +
     '<span class="dm-input-unit">' + formatted.unit + '</span>' +
     '</div>' + renderTokenOverlays('borderRadius') + '</div>';
@@ -4412,10 +4560,18 @@ function spacingUniformField(label: string, kind: 'margin' | 'padding', s: Recor
   const primary = spacingPrimary(s, kind);
   const isMixed = primary === 'Mixed';
   const formatted = formatPxValueForDisplay(isMixed ? '0px' : primary);
+  const t = clampLenTokens(s[kind + 'Top'] || '0px');
+  const r = clampLenTokens(s[kind + 'Right'] || '0px');
+  const b = clampLenTokens(s[kind + 'Bottom'] || '0px');
+  const l = clampLenTokens(s[kind + 'Left'] || '0px');
+  const computedSummary = isMixed
+    ? `Computed: ${t} ${r} ${b} ${l}`
+    : `Computed: ${t}`;
+  const tipAttrs = ' data-dm-tip="' + escapeAttr(computedSummary) + '" title="' + escapeAttr(label + ' · ' + computedSummary) + '"';
   return '<div class="dm-field">' +
     '<label class="dm-field-label">' + label + '</label>' +
-    '<div class="dm-input-shell">' +
-    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + kind + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" placeholder="' + (isMixed ? 'Mixed' : '0') + '" value="' + escapeAttr(isMixed ? '' : formatted.display) + '"/>' +
+    '<div class="dm-input-shell"' + tipAttrs + '>' +
+    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + kind + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" placeholder="' + (isMixed ? 'Mixed' : '0') + '" value="' + escapeAttr(isMixed ? '' : formatted.display) + '"' + tipAttrs + '/>' +
     renderTokenBadge(kind) +
     '<span class="dm-input-unit">' + formatted.unit + '</span>' +
     '</div>' + renderTokenOverlays(kind) + '</div>';
@@ -6780,8 +6936,9 @@ function renderTokensView(): string {
       const targetPreview = formattedColor
         ? formattedColor.text + (formattedColor.alphaPct != null ? ' · ' + formattedColor.alphaPct + '%' : '')
         : (effectiveValue && effectiveValue !== authoredValue ? effectiveValue : 'alias');
+      const aliasFullTip = 'Points to ' + aliasInfo.targetVar + (targetPreview !== 'alias' ? ' (' + targetPreview + ')' : '');
       valueControlHtml = '<div class="dm-token-value-wrap">' +
-        '<button type="button" class="dm-token-alias-btn" data-dm-token-alias-trigger="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" title="' + escapeAttr('Points to ' + aliasInfo.targetVar + (targetPreview !== 'alias' ? ' (' + targetPreview + ')' : '') + ' — click to switch variable, inspect source, or detach') + '">' +
+        '<button type="button" class="dm-token-alias-btn" data-dm-token-alias-trigger="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" data-dm-tip="' + escapeAttr(aliasFullTip) + '" title="' + escapeAttr(aliasFullTip + ' — click to switch variable, inspect source, or detach') + '">' +
           '<span style="color:var(--dm-accent);flex-shrink:0;display:flex;">' + icon('link2', 10) + '</span>' +
           '<span class="dm-token-alias-target">' + escapeAttr(aliasInfo.targetVar) + '</span>' +
           (targetPreview !== 'alias' ? '<span class="dm-token-alias-resolved">' + escapeAttr(targetPreview) + '</span>' : '') +
@@ -6797,17 +6954,18 @@ function renderTokensView(): string {
         }
       } else if (aliasInfo?.kind === 'formula' && effectiveValue && effectiveValue !== authoredValue) {
         displayInput = authoredValue;
-        extraChip = '<span class="dm-token-alpha-chip" title="Computed value: ' + escapeAttr(effectiveValue) + '">' + escapeAttr(effectiveValue) + '</span>';
+        extraChip = '<span class="dm-token-alpha-chip" data-dm-tip="Computed: ' + escapeAttr(effectiveValue) + '" title="Computed value: ' + escapeAttr(effectiveValue) + '">' + escapeAttr(effectiveValue) + '</span>';
       } else {
         const remM = authoredValue.trim().match(/^(-?[\d.]+)rem$/i);
         if (remM && isFinite(parseFloat(remM[1]))) {
           const px = Math.round(parseFloat(remM[1]) * remRootPx * 100) / 100;
-          extraChip = '<span class="dm-token-alpha-chip" title="Equals ' + px + 'px at ' + remRootPx + 'px root">' + px + 'px</span>';
+          extraChip = '<span class="dm-token-alpha-chip" data-dm-tip="Computed: ' + px + 'px" title="Equals ' + px + 'px at ' + remRootPx + 'px root">' + px + 'px</span>';
         }
       }
       const rawHint = authoredValue !== displayInput ? 'Declared CSS: ' + authoredValue + ' — ' : '';
-      const valueInputAttrs = 'data-dm-token-edit="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" value="' + escapeAttr(displayInput) + '" title="' + escapeAttr(rawHint + 'Edit token value') + '"';
-      valueControlHtml = '<div class="dm-token-value-wrap">' +
+      const fullValTip = rawHint ? rawHint + displayInput : displayInput;
+      const valueInputAttrs = 'data-dm-token-edit="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" value="' + escapeAttr(displayInput) + '" data-dm-tip="' + escapeAttr(fullValTip) + '" title="' + escapeAttr(rawHint + 'Edit token value (' + displayInput + ')') + '"';
+      valueControlHtml = '<div class="dm-token-value-wrap" data-dm-tip="' + escapeAttr(fullValTip) + '">' +
         '<input class="dm-input dm-token-value" type="text" ' + valueInputAttrs + ' />' +
         extraChip +
       '</div>';
@@ -6866,7 +7024,7 @@ function renderTokensView(): string {
 
     return '<div class="dm-token-row" data-dm-token-row="' + escapeAttr(t.cssVar) + '"' + (focused ? ' data-dm-token-focused="true"' : '') + '>' +
       swatch +
-      '<span class="dm-token-name" title="' + escapeAttr(t.cssVar + (rawDeclared ? ' = ' + rawDeclared : '')) + '">' + escapeAttr(t.cssVar) + '</span>' +
+      '<span class="dm-token-name" data-dm-tip="' + escapeAttr(t.cssVar + (rawDeclared ? ' = ' + rawDeclared : '')) + '" title="' + escapeAttr(t.cssVar + (rawDeclared ? ' = ' + rawDeclared : '')) + '">' + escapeAttr(t.cssVar) + '</span>' +
       scopeChip +
       valueControlHtml +
       '<button class="dm-token-uses" data-dm-token-find-uses="' + escapeAttr(t.cssVar) + '" data-unused="' + (usageCount === 0 ? 'true' : 'false') + '" data-active="' + (tokenUsesActiveVar === t.cssVar ? 'true' : 'false') + '" title="' + escapeAttr(tokenUsesActiveVar === t.cssVar ? 'Click to hide highlights' : usageTitle) + '">' + usageLabel + '</button>' +
@@ -6974,7 +7132,7 @@ function renderTokensView(): string {
         }
         return '<div class="dm-token-row dm-token-row-readonly">' +
           swatch +
-          '<span class="dm-token-name dm-token-name-detected">' + escapeAttr(e.value) + '</span>' +
+          '<span class="dm-token-name dm-token-name-detected" style="flex:1;min-width:0;" data-dm-tip="' + escapeAttr(e.value) + '" title="' + escapeAttr(e.value) + '">' + escapeAttr(e.value) + '</span>' +
           driftBadge +
           replaceSelect +
           '<span class="dm-token-count">×' + e.count + '</span>' +
@@ -7211,17 +7369,23 @@ function renderMediaSection(displayInfo: any, s: Record<string, string>, isImg: 
     escapeAttr(metaParts.join(' · ')) +
     '</div>';
 
-  const downloadBtn = '<button data-dm-action="download-media" style="width:100%;padding:7px 10px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text-secondary);cursor:pointer;font-size:10px;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:6px;font-weight:500;">' + icon('download', 11) + ' Download ' + escapeAttr(truncateFilename(m.filename || m.kind)) + '</button>';
+  const copyLabel = m.kind === 'svg' ? 'Copy SVG' : 'Copy';
+  const copyTitle = m.kind === 'svg' ? 'Copy SVG markup' : 'Copy ' + m.kind;
+  const downloadLabel = 'Download ' + truncateFilename(m.filename || m.kind);
+  const downloadTitle = 'Download ' + (m.filename || m.kind);
+  const mediaBtnStyle = 'flex:1;min-width:0;padding:6px 8px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text-secondary);cursor:pointer;font-size:10px;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+  const actionsRow = '<div style="display:flex;align-items:center;gap:6px;">' +
+    '<button data-dm-action="copy-svg-markup" data-dm-tip="' + escapeAttr(copyTitle) + '" title="' + escapeAttr(copyTitle) + '" style="' + mediaBtnStyle + '">' + icon('copy', 11) + ' <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(copyLabel) + '</span></button>' +
+    '<button data-dm-action="download-media" data-dm-tip="' + escapeAttr(downloadTitle) + '" title="' + escapeAttr(downloadTitle) + '" style="' + mediaBtnStyle + '">' + icon('download', 11) + ' <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(downloadLabel) + '</span></button>' +
+  '</div>';
 
   let extra = '';
   if (m.kind === 'image' || m.kind === 'background') {
     extra = sp() + inp('Src', 'src', m.src, '') + sp() +
       grid(2, sel('Fit', 'objectFit', s.objectFit || 'fill', ['fill','contain','cover','none','scale-down']), inp('Alt', 'alt', m.alt || '', ''));
-  } else if (m.kind === 'svg') {
-    extra = sp() + '<button data-dm-action="copy-svg-markup" style="width:100%;padding:5px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:5px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:4px;">' + icon('copy', 9) + ' Copy SVG markup</button>';
   }
 
-  return sec('Media', 'image', preview + meta + downloadBtn + extra);
+  return sec('Media', 'image', preview + meta + actionsRow + extra);
 }
 
 function spacingBox(s: Record<string, string>, displayInfo: any): string {
@@ -7573,19 +7737,10 @@ function renderLayersTab(): string {
   const visible = getVisibleLayers();
 
   const msCount = multiSelectIds.length;
-  const selectionChip = msCount > 0
-    ? '<button data-dm-action="clear-multi-select" title="Clear multi-select" style="display:flex;align-items:center;gap:4px;padding:4px 8px;background:var(--dm-accent-bg);border:1px solid var(--dm-accent-border);border-radius:6px;color:var(--dm-accent);cursor:pointer;font-size:10px;font-family:inherit;flex-shrink:0;font-weight:600;">' +
-      icon('layers', 11) +
-      '<span>' + msCount + ' selected</span>' +
-      '<span style="opacity:0.7;display:flex;">' + icon('x', 10) + '</span>' +
-      '</button>'
-    : '';
   const searchBar = '<div style="padding:8px 12px;border-bottom:1px solid var(--dm-separator);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
     '<div style="position:relative;flex:1;min-width:60px;">' +
     '<span style="position:absolute;left:8px;top:50%;transform:translateY(-50%);color:var(--dm-text-dim);display:flex;pointer-events:none;">' + icon('search', 12) + '</span>' +
     '<input type="text" class="dm-layer-search" data-dm-layer-search placeholder="Search layers..." value="' + escapeAttr(layerSearch) + '"/></div>' +
-    '<button data-dm-action="toggle-layer-multi-select" aria-label="Multi-select layers" aria-pressed="' + layerMultiSelectMode + '" title="Multi-select layers (Shift-click selects a range)" style="display:flex;align-items:center;gap:4px;padding:4px 8px;border:1px solid var(--dm-separator);border-radius:6px;background:' + (layerMultiSelectMode ? 'var(--dm-accent-bg)' : 'transparent') + ';color:' + (layerMultiSelectMode ? 'var(--dm-accent)' : 'var(--dm-text-secondary)') + ';cursor:pointer;font-size:10px;font-family:inherit;flex-shrink:0;">' + icon('checkSquare', 12) + ' Multi-select</button>' +
-    selectionChip +
     '</div>';
 
   // Visibility / state filter chips. Each chip carries a count badge so
@@ -7608,16 +7763,22 @@ function renderLayersTab(): string {
     fchip('all', 'All') + fchip('visible', 'Visible') + fchip('hidden', 'Hidden') + fchip('modified', 'Modified') +
     '</div>';
 
-  // Bulk-action toolbar — shows when multi-select has 2+ layers. Each
-  // action operates on every selected layer at once.
+  // Bulk-action toolbar — shows when multi-select has 2+ layers.
+  // Contextual visibility toggle: when selected layers are visible, only show
+  // "Hide"; when hidden, only show "Show" (if mixed, show both). Duplicate and
+  // Delete live in the top action bar and aren't duplicated here.
+  const selectedNodes = msCount >= 2
+    ? multiSelectIds.map(id => domTree.find(n => n.id === id)).filter((n): n is DomNode => !!n)
+    : [];
+  const anyVisibleSelected = selectedNodes.length === 0 || selectedNodes.some(n => n.isVisible);
+  const anyHiddenSelected = selectedNodes.some(n => !n.isVisible);
+  const bulkVisButtons = (anyHiddenSelected ? '<button data-dm-bulk-action="show-all" title="Show selected layers" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('eye', 10) + ' Show</button>' : '') +
+    (anyVisibleSelected ? '<button data-dm-bulk-action="hide-all" title="Hide selected layers" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('eyeClosed', 10) + ' Hide</button>' : '');
   const bulkBar = (msCount >= 2) ? (
-    '<div style="position:sticky;left:0;display:flex;flex-wrap:wrap;gap:4px;padding:6px 10px;border-bottom:1px solid var(--dm-separator);background:var(--dm-accent-bg);">' +
-      '<span style="font-size:9px;color:var(--dm-accent);font-weight:600;align-self:center;margin-right:4px;">' + msCount + ' selected:</span>' +
-      '<button data-dm-bulk-action="show-all" title="Make all visible" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('eye', 10) + ' Show</button>' +
-      '<button data-dm-bulk-action="hide-all" title="Hide all" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('eyeClosed', 10) + ' Hide</button>' +
-      '<button data-dm-bulk-action="duplicate-all" title="Duplicate all" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('copy', 10) + ' Duplicate</button>' +
-      '<button data-dm-bulk-action="delete-all" title="Delete all" style="padding:3px 8px;background:var(--dm-danger-bg);border:1px solid var(--dm-danger-border);border-radius:4px;color:var(--dm-danger);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('trash', 10) + ' Delete</button>' +
-      '<button data-dm-bulk-action="clear-selection" title="Exit multi-select" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;margin-left:auto;">' + icon('x', 10) + ' Clear</button>' +
+    '<div style="position:sticky;left:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--dm-separator);background:var(--dm-accent-bg);">' +
+      '<span style="font-size:9px;color:var(--dm-accent);font-weight:600;align-self:center;margin-right:2px;">' + msCount + ' selected</span>' +
+      bulkVisButtons +
+      '<button data-dm-bulk-action="clear-selection" title="Clear multi-selection" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;margin-left:auto;">' + icon('x', 10) + ' Clear selection</button>' +
     '</div>'
   ) : '';
 
@@ -7663,7 +7824,8 @@ function renderLayersTab(): string {
         : n.containerKind === 'pseudo'
           ? 'sparkles'
           : (TAG_ICON_MAP[n.tagName] || 'box');
-    const tagIcon = '<span style="color:' + (isSel ? 'var(--dm-accent)' : 'var(--dm-text-dim)') + ';display:flex;flex-shrink:0;">' + icon(tagIconName, 12) + '</span>';
+    const isSelectedRow = isSel || isMulti;
+    const tagIcon = '<span style="color:' + (isSelectedRow ? 'var(--dm-accent)' : 'var(--dm-text-dim)') + ';display:flex;flex-shrink:0;">' + icon(tagIconName, 12) + '</span>';
 
     // Indentation guides
     let guides = '';
@@ -7685,11 +7847,9 @@ function renderLayersTab(): string {
       '<button data-dm-scroll-to="' + n.id + '" title="Scroll page to this layer" aria-label="Scroll to layer" style="background:none;border:none;color:var(--dm-text-muted);cursor:pointer;display:flex;padding:2px;">' + icon('crosshair', 11) + '</button>' +
       '<button data-dm-toggle-vis="' + n.id + '" title="' + (n.isVisible ? 'Hide layer' : 'Show layer') + '" aria-label="Toggle visibility" style="background:none;border:none;color:' + (n.isVisible ? 'var(--dm-text-muted)' : 'var(--dm-accent)') + ';cursor:pointer;display:flex;padding:2px;">' + icon(n.isVisible ? 'eye' : 'eyeClosed', 12) + '</button></span>';
 
-    const tagColor = isSel ? 'var(--dm-accent)' : 'var(--dm-text-secondary)';
-    const borderColor = isSel ? 'var(--dm-accent)' : (isMulti ? 'var(--dm-accent-border)' : 'transparent');
-    const multiBadge = isMulti && !isSel
-      ? '<span title="Part of multi-select" style="color:var(--dm-accent);display:flex;flex-shrink:0;">' + icon('checkSquare', 11) + '</span>'
-      : '';
+    const tagColor = isSelectedRow ? 'var(--dm-accent)' : 'var(--dm-text-secondary)';
+    const borderColor = isSelectedRow ? 'var(--dm-accent)' : 'transparent';
+    const multiBadge = '';
     // Tracked-change indicator dot — shown when the element has any
     // tracked change (style / text / DOM / comment). Click does nothing
     // beyond the row's own select handler.
@@ -7981,14 +8141,12 @@ function renderDesignTab(): string {
 
   // Icon section for SVG/icon elements
   const iconInfo = (displayInfo as any).iconInfo;
+  const iconFullTip = iconInfo ? `${iconInfo.library} / ${iconInfo.name}` : '';
   const iconSection = iconInfo ? sec('Icon', 'penTool',
-    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">' +
-    '<span style="font-size:10px;color:var(--dm-text-secondary);">Library:</span>' +
-    '<span style="font-size:10px;font-weight:600;color:var(--dm-accent);">' + escapeAttr(iconInfo.library) + '</span>' +
-    '</div>' +
-    '<div style="display:flex;align-items:center;gap:8px;">' +
-    '<span style="font-size:10px;color:var(--dm-text-secondary);">Icon:</span>' +
-    '<span style="font-size:11px;font-family:inherit;color:var(--dm-text);">' + escapeAttr(iconInfo.name) + '</span>' +
+    '<div style="display:flex;align-items:center;gap:6px;padding:5px 8px;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:5px;min-width:0;" data-dm-tip="' + escapeAttr(iconFullTip) + '" title="' + escapeAttr(iconFullTip) + '">' +
+      '<span style="font-size:10px;font-weight:600;color:var(--dm-accent);background:var(--dm-accent-bg);border:1px solid var(--dm-accent-border);padding:1px 6px;border-radius:4px;flex-shrink:0;">' + escapeAttr(iconInfo.library) + '</span>' +
+      '<span style="color:var(--dm-text-dim);font-size:10px;flex-shrink:0;">/</span>' +
+      '<span style="font-size:11px;font-family:inherit;color:var(--dm-text);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;">' + escapeAttr(iconInfo.name) + '</span>' +
     '</div>'
   ) : '';
 
@@ -9490,22 +9648,17 @@ function renderChangesTab(): string {
   };
   const allItems = [...allItemsRaw].sort(sortItems);
 
-  if (allItems.length === 0 && siteChangeCount() === 0) {
-    const pill = (ic: keyof typeof icons, lbl: string) =>
-      '<span style="display:inline-flex;align-items:center;gap:4px;padding:4px 7px;border-radius:5px;background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);font-size:9px;color:var(--dm-text-secondary);">' + icon(ic, 10) + ' ' + lbl + '</span>';
-    return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:300px;color:var(--dm-text-dim);text-align:center;padding:24px 20px;gap:12px;">' +
-      '<div style="color:var(--dm-text-dimmer);">' + icon('sparkles', 28) + '</div>' +
-      '<div style="font-size:12px;font-weight:600;color:var(--dm-text);">No changes yet</div>' +
-      '<div style="display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap;">' +
-        pill('sliders', 'Edit styles') + '<span style="color:var(--dm-text-dimmer);font-size:10px;">→</span>' +
-        pill('messageSquare', 'Annotate') + '<span style="color:var(--dm-text-dimmer);font-size:10px;">→</span>' +
-        pill('send', 'Send or copy') +
-      '</div>' +
-      '<label title="Replace every change with an imported JSON file" style="margin-top:4px;padding:6px 12px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text-secondary);cursor:pointer;font-size:10px;font-family:inherit;display:inline-flex;align-items:center;gap:6px;">' +
+  if (allItems.length === 0 && siteChangeCount() === 0) return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:300px;color:var(--dm-text-dim);text-align:center;padding:40px;">' +
+      '<div style="margin-bottom:12px;color:var(--dm-text-dimmer);">' + icon('sparkles', 32) + '</div>' +
+      '<div style="font-size:12px;font-weight:500;color:var(--dm-text-muted);">No changes yet</div>' +
+      '<div style="font-size:11px;margin-top:6px;color:var(--dm-text-dim);max-width:260px;line-height:1.5;">Edits you make on the page show up here, ready to copy as a prompt or send straight to your agent. Picking up where you left off? Import a previously exported JSON.</div>' +
+      // Import button mirrors the one in the populated-state action row,
+      // so first-time + empty-state users can pull a saved session in
+      // without any prior context.
+      '<label title="Replace every change with an imported JSON file" style="margin-top:14px;padding:6px 12px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text-secondary);cursor:pointer;font-size:10px;font-family:inherit;display:inline-flex;align-items:center;gap:6px;">' +
       icon('upload', 11) + ' Import changes' +
       '<input type="file" accept=".json,application/json" data-dm-import-changes style="display:none;"/></label>' +
     '</div>';
-  }
 
   // Apply filter (kind chips) and search (selector / property / value / text).
   const q = changesSearch.trim().toLowerCase();
@@ -13436,29 +13589,66 @@ function setupDelegation() {
     if (motionRemoveChangeBtn) {
       e.stopPropagation();
       const [trig, prop] = motionRemoveChangeBtn.dataset.dmMotionRemoveChange!.split(':');
+      const elId = info?.id || '';
+      const state = MOTION_TRIGGER_STATE[trig];
       runInspectorAction(applyStyle('__motion_' + trig + '__' + prop, '', undefined, operation));
+      // If that was the last state-variant change on this element, also remove
+      // the auto-seeded transition longhands so Motion has 0 lingering changes.
+      const remainingStateChanges = styleChanges.filter(c =>
+        c.elementId === elId && !!c.state && !(c.state === state && c.property === prop)
+      );
+      if (remainingStateChanges.length === 0) {
+        const seedProps = new Set(['transitionProperty', 'transitionDuration', 'transitionTimingFunction', 'transitionDelay', 'transitionBehavior']);
+        for (const sc of styleChanges.filter(c => c.elementId === elId && !c.state && seedProps.has(c.property))) {
+          if (sc.id) runInspectorAction(removeChange(sc.id, operation));
+        }
+      }
       return;
     }
     // Remove a whole trigger. State-family clears its variant changes; the
-    // timeline family (loop/scroll) resets the base animation longhands.
+    // timeline family (loop/scroll) removes the animation styleChange records
+    // (or falls back to resetting inline styles if the animation came from the page).
     const motionRemoveTriggerBtn = target.closest<HTMLElement>('[data-dm-motion-remove-trigger]');
     if (motionRemoveTriggerBtn) {
       e.stopPropagation();
       const trig = motionRemoveTriggerBtn.dataset.dmMotionRemoveTrigger!;
       const elId = info?.id || '';
       if (trig === 'loop') {
-        runInspectorAction(applyStyle('animationName', 'none', undefined, operation));
-        runInspectorAction(applyStyle('animationIterationCount', '1', undefined, operation));
-        runInspectorAction(applyStyle('animationDuration', '0s', undefined, operation));
+        const loopProps = new Set(['animation', 'animationName', 'animationDuration', 'animationTimingFunction', 'animationDelay', 'animationIterationCount', 'animationDirection', 'animationFillMode', 'animationPlayState']);
+        const tracked = styleChanges.filter(c => c.elementId === elId && !c.state && loopProps.has(c.property));
+        if (tracked.length > 0) {
+          for (const c of tracked) {
+            if (c.id) runInspectorAction(removeChange(c.id, operation));
+          }
+        } else {
+          runInspectorAction(applyStyle('animationName', 'none', undefined, operation));
+          runInspectorAction(applyStyle('animationIterationCount', '1', undefined, operation));
+          runInspectorAction(applyStyle('animationDuration', '0s', undefined, operation));
+        }
       } else if (trig === 'scroll') {
-        runInspectorAction(applyStyle('animationTimeline', 'auto', undefined, operation));
-        runInspectorAction(applyStyle('animationRange', 'normal', undefined, operation));
-        runInspectorAction(applyStyle('animationName', 'none', undefined, operation));
+        const scrollProps = new Set(['animation', 'animationName', 'animationDuration', 'animationTimingFunction', 'animationDelay', 'animationFillMode', 'animationTimeline', 'animationRange', 'animationRangeStart', 'animationRangeEnd', 'scrollTimeline', 'scrollTimelineName', 'scrollTimelineAxis', 'viewTimeline', 'viewTimelineName', 'viewTimelineAxis', 'viewTimelineInset', 'timelineScope']);
+        const tracked = styleChanges.filter(c => c.elementId === elId && !c.state && scrollProps.has(c.property));
+        if (tracked.length > 0) {
+          for (const c of tracked) {
+            if (c.id) runInspectorAction(removeChange(c.id, operation));
+          }
+        } else {
+          runInspectorAction(applyStyle('animationTimeline', 'auto', undefined, operation));
+          runInspectorAction(applyStyle('animationRange', 'normal', undefined, operation));
+          runInspectorAction(applyStyle('animationName', 'none', undefined, operation));
+        }
       } else {
         const state = MOTION_TRIGGER_STATE[trig];
         if (motionForcedTrigger === trig) { motionForcedTrigger = null; runInspectorAction(send({ type: 'SP_FORCE_STATE', elementId: elId, state: '', on: false }, operation)); }
         for (const c of styleChanges.filter(c => c.elementId === elId && c.state === state)) {
           runInspectorAction(applyStyle('__motion_' + trig + '__' + c.property, '', undefined, operation));
+        }
+        const otherStateChanges = styleChanges.filter(c => c.elementId === elId && !!c.state && c.state !== state);
+        if (otherStateChanges.length === 0) {
+          const seedProps = new Set(['transitionProperty', 'transitionDuration', 'transitionTimingFunction', 'transitionDelay', 'transitionBehavior']);
+          for (const sc of styleChanges.filter(c => c.elementId === elId && !c.state && seedProps.has(c.property))) {
+            if (sc.id) runInspectorAction(removeChange(sc.id, operation));
+          }
         }
       }
       return;
@@ -13499,24 +13689,44 @@ function setupDelegation() {
     if (effectActionBtn) {
       e.stopPropagation();
       const action = effectActionBtn.dataset.dmEffectAction!;
+      const elId = info?.id || '';
+      const clearOrResetProps = (props: Array<[string, string]>) => {
+        const propNames = new Set(props.map(([p]) => p));
+        const tracked = styleChanges.filter(c => c.elementId === elId && !c.state && propNames.has(c.property));
+        if (tracked.length > 0) {
+          for (const c of tracked) {
+            if (c.id) runInspectorAction(removeChange(c.id, operation));
+          }
+        } else {
+          for (const [p, defVal] of props) {
+            runInspectorAction(applyStyle(p, defVal, undefined, operation));
+          }
+        }
+      };
       if (action === 'clear-motion-path') {
-        runInspectorAction(applyStyle('offsetPath', 'none', undefined, operation));
-        runInspectorAction(applyStyle('offsetDistance', '0%', undefined, operation));
-        runInspectorAction(applyStyle('offsetRotate', 'auto', undefined, operation));
-        runInspectorAction(applyStyle('offsetAnchor', 'auto', undefined, operation));
-        runInspectorAction(applyStyle('offsetPosition', 'auto', undefined, operation));
+        clearOrResetProps([
+          ['offsetPath', 'none'],
+          ['offsetDistance', '0%'],
+          ['offsetRotate', 'auto'],
+          ['offsetAnchor', 'auto'],
+          ['offsetPosition', 'auto'],
+        ]);
       } else if (action === 'clear-view-transition') {
-        runInspectorAction(applyStyle('viewTransitionName', 'none', undefined, operation));
-        runInspectorAction(applyStyle('viewTransitionClass', 'none', undefined, operation));
+        clearOrResetProps([
+          ['viewTransitionName', 'none'],
+          ['viewTransitionClass', 'none'],
+        ]);
       } else if (action === 'clear-scroll-driven') {
-        runInspectorAction(applyStyle('animationTimeline', 'auto', undefined, operation));
-        runInspectorAction(applyStyle('animationRange', 'normal', undefined, operation));
-        runInspectorAction(applyStyle('scrollTimelineName', 'none', undefined, operation));
-        runInspectorAction(applyStyle('scrollTimelineAxis', 'block', undefined, operation));
-        runInspectorAction(applyStyle('viewTimelineName', 'none', undefined, operation));
-        runInspectorAction(applyStyle('viewTimelineAxis', 'block', undefined, operation));
-        runInspectorAction(applyStyle('viewTimelineInset', 'auto', undefined, operation));
-        runInspectorAction(applyStyle('timelineScope', 'none', undefined, operation));
+        clearOrResetProps([
+          ['animationTimeline', 'auto'],
+          ['animationRange', 'normal'],
+          ['scrollTimelineName', 'none'],
+          ['scrollTimelineAxis', 'block'],
+          ['viewTimelineName', 'none'],
+          ['viewTimelineAxis', 'block'],
+          ['viewTimelineInset', 'auto'],
+          ['timelineScope', 'none'],
+        ]);
       } else if (action === 'preset-scroll-progress') {
         runInspectorAction(applyStyle('animationTimeline', 'scroll(root block)', undefined, operation));
         runInspectorAction(applyStyle('animationRange', 'entry 0% exit 100%', undefined, operation));

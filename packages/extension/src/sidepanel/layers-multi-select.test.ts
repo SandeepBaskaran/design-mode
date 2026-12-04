@@ -52,8 +52,9 @@ test('Shift range takes priority over standalone toggle', async () => {
   assert.deepEqual(Array.from(state.multiSelectIds), ['a', 'b', 'c']);
 });
 
-test('toggle is accessible and clear routes through the page synchronization path', () => {
-  assert.match(source, /data-dm-action="toggle-layer-multi-select" aria-label="Multi-select layers" aria-pressed=/);
+test('multi-select bar renders Clear selection, contextual Show/Hide, and routes clear through page synchronization', () => {
+  assert.doesNotMatch(source, /data-dm-action="toggle-layer-multi-select"/);
+  assert.match(source, /data-dm-bulk-action="clear-selection"[^>]*>[^<]*Clear selection<\/button>/);
   assert.match(source, /case 'clear-multi-select': \{\s+layerMultiSelectMode = false;\s+runInspectorAction\(pushMultiSelectIds\(\[\], operation\)/);
   assert.match(source, /action === 'clear-selection'\) \{ layerMultiSelectMode = false;[^\n]+pushMultiSelectIds\(\[\], operation\)/);
 });

@@ -17,7 +17,7 @@ export function measureChildGap(el: HTMLElement): { col: number | null; row: num
       const distance = axis === 'col' ? b.left - a.right : b.top - a.bottom;
       if (overlap > 0 && distance >= 0) closest = Math.min(closest, distance);
     }
-    return Number.isFinite(closest) ? Math.round(closest * 10) / 10 : null;
+    return Number.isFinite(closest) ? Math.round(closest * 100) / 100 : null;
   };
   return { col: gap('col'), row: gap('row') };
 }
