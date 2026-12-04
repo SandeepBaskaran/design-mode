@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   buildFilteredDesignSystemExport,
+  findConsolidatedTokenForScaleEntry,
   formatEditedColorForToken,
   formatRgbaDisplay,
   formatScopeMeta,
@@ -182,4 +183,15 @@ test('formatScopeMeta produces human-readable theme labels', () => {
   const darkMeta = formatScopeMeta('.dark', false, 18);
   assert.equal(darkMeta.title, 'Dark theme');
   assert.equal(darkMeta.optionLabel, 'Dark theme (.dark) · 18 · inactive on page');
+});
+
+test('findConsolidatedTokenForScaleEntry tracks active consolidation per scale and rawValue', () => {
+  const match = findConsolidatedTokenForScaleEntry('radius', '8px', [
+    { property: 'borderTopLeftRadius', oldValue: '8px', newValue: 'var(--radius)', groupKind: 'consolidate', groupId: 'c1' },
+    { property: 'borderTopRightRadius', oldValue: '8px', newValue: 'var(--radius)', groupKind: 'consolidate', groupId: 'c1' },
+    { property: 'paddingTop', oldValue: '8px', newValue: 'var(--spacing-2)', groupKind: 'consolidate', groupId: 'c2' },
+    { property: 'borderBottomLeftRadius', oldValue: '12px', newValue: 'var(--radius-lg)' },
+  ]);
+  assert.deepEqual(match, { cssVar: '--radius', count: 2, groupId: 'c1' });
+  assert.equal(findConsolidatedTokenForScaleEntry('radius', '12px', []), null);
 });

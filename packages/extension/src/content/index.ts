@@ -46,6 +46,7 @@ import {
   type PresetKind,
 } from './presets';
 import { getTokenIndex, invalidateTokenIndex, authoredTokenValueFor } from './token-engine';
+import { isViewportPageElement } from './viewport-page';
 import { setTokenEdit, resetTokenEdit, clearAllTokenEdits, getTokenEdits, peekTokenEdit } from './root-var-store';
 import { exportCSS, exportTailwind, exportSCSS, exportJSX, copyToClipboard } from './export';
 import { buildDomTree, isPageContentSealed } from './dom-tree';
@@ -2217,11 +2218,10 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     }
 
     case 'CONSOLIDATE_DETECTED': {
-      // Replace every on-page occurrence of msg.rawValue (in the relevant
-      // computed-style properties for the given scale) with var(--name).
-      // Each replacement is a style change; all share one groupId so the
-      // Changes tab shows it as a single collapsed row, revertable via
-      // the existing subgroup-revert button.
+      // Replace every on-page viewport occurrence of msg.rawValue (plus any
+      // elements previously consolidated from that same rawValue) with var(--name).
+      // All entries share one groupId + groupKind: 'consolidate' so the Changes
+      // tab and MCP payload surface it as a design system-level adoption change.
       const PROPS_BY_SCALE: Record<string, string[]> = {
         spacing: ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
                   'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
@@ -2233,6 +2233,7 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
       };
       const scale: string = msg.scale || '';
       const props: string[] = PROPS_BY_SCALE[scale] || [];
+      const propSet = new Set(props);
       const rawValue: string = msg.rawValue || '';
       const cssVar: string = msg.cssVar || '';
       if (!props.length || !rawValue || !cssVar) {
@@ -2241,26 +2242,73 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
       }
       const groupId = `consolidate-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const groupLabel = `Consolidate ${rawValue} → var(${cssVar})`;
-      let touched = 0;
       const replacement = `var(${cssVar})`;
-      for (const el of Array.from(document.querySelectorAll<HTMLElement>('[data-dm-id]'))) {
+      const targetN = parseFloat(rawValue);
+      const matchesScaleVal = (v: string | undefined): boolean => {
+        if (!v) return false;
+        if (v === rawValue) return true;
+        if (scale === 'shadow' || !isFinite(targetN)) return false;
+        const n = parseFloat(v);
+        return isFinite(n) && Math.abs(n - targetN) < 0.5;
+      };
+
+      const seenPair = new Set<string>();
+      const targets: Array<{ el: HTMLElement; prop: string; oldVal: string }> = [];
+
+      // 1. Re-target any elements already consolidated from `rawValue` so
+      //    picking a different token from the Detected dropdown updates them.
+      for (const sc of getStyleChanges()) {
+        if (sc.groupKind !== 'consolidate' || !propSet.has(sc.property)) continue;
+        if (!matchesScaleVal(sc.oldValue)) continue;
+        const el = getElementById(sc.elementId);
+        if (!el) continue;
+        const pairKey = sc.elementId + '\0' + sc.property;
+        if (seenPair.has(pairKey)) continue;
+        seenPair.add(pairKey);
+        targets.push({ el, prop: sc.property, oldVal: sc.newValue || sc.oldValue });
+      }
+
+      // 2. Walk viewport-visible elements matching detectScales() so untagged
+      //    DOM nodes are included too (calling getOrAssignId only on matches).
+      const all = document.querySelectorAll<HTMLElement>('*');
+      let walked = 0;
+      for (let i = 0; i < all.length && walked < 4000; i++) {
+        const el = all[i];
+        if (!isViewportPageElement(el)) continue;
+        walked++;
         const cs = getComputedStyle(el);
-        const id = el.getAttribute('data-dm-id');
-        if (!id) continue;
         for (const p of props) {
           const v = (cs as any)[p] as string | undefined;
-          if (v === rawValue) {
-            const beforeValue = v;
-            const change = applyStyleChange(id, p, replacement, undefined,
-              { groupId, groupKind: 'consolidate', groupLabel });
-            if (change) {
-              undoStack.push({ kind: 'style', elementId: id, property: p, oldValue: beforeValue, newValue: replacement, changeId: change.id });
-              touched++;
-            }
-          }
+          if (!matchesScaleVal(v)) continue;
+          const kebab = p.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+          const authored = authoredTokenValueFor(el, kebab);
+          if (authored === replacement) continue;
+          if (authored && authored.startsWith('var(')) continue;
+          const id = getOrAssignId(el);
+          const pairKey = id + '\0' + p;
+          if (seenPair.has(pairKey)) continue;
+          seenPair.add(pairKey);
+          targets.push({ el, prop: p, oldVal: v! });
         }
       }
+
+      let touched = 0;
+      for (const t of targets) {
+        const id = getOrAssignId(t.el);
+        if (t.oldVal === replacement) continue;
+        const change = applyStyleChange(id, t.prop, replacement, undefined,
+          { groupId, groupKind: 'consolidate', groupLabel });
+        if (change) {
+          undoStack.push({ kind: 'style', elementId: id, property: t.prop, oldValue: t.oldVal, newValue: replacement, changeId: change.id });
+          touched++;
+        }
+      }
+      if (touched === 0) {
+        sendResponse({ ok: false, touched: 0 });
+        break;
+      }
       redoStack.length = 0;
+      syncAllChanges();
       getChangesPayload().then(p => sendResponse({
         ok: true, touched, groupId, ...p,
         undoCount: undoStack.length, redoCount: redoStack.length,

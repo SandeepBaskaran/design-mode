@@ -1407,10 +1407,11 @@ export function generateCSSBlock(): string {
 }
 
 const TOKEN_GUIDANCE =
-  'Token changes redefine CSS custom properties. Locate each token\'s definition in the codebase ' +
-  '(SCSS variable, theme file, Tailwind @theme block, or the CSS rule on its scopeSelector) and change ' +
-  'it at the source — do not restyle individual components. A style change whose newValue is var(--x) ' +
-  'means the element should reference that token, not the resolved literal.';
+  'Token and consolidation changes represent design system-level edits. For `tokenChanges`, locate each token\'s ' +
+  'definition in the codebase (SCSS variable, theme file, Tailwind @theme block, or the CSS rule on its scopeSelector) ' +
+  'and update it at the source. For `designSystemConsolidations` (or styleChanges with `groupKind: "consolidate"`), the user ' +
+  'consolidated repeated hardcoded values across elements to `var(--x)` — adopt that design token in the shared component/stylesheet ' +
+  'definitions rather than adding per-element inline overrides.';
 
 export function getChangeReport() {
   const tokenChanges = getTokenEdits().map(t => ({
@@ -1427,22 +1428,64 @@ export function getChangeReport() {
     const el = getElementById(elementId);
     return el ? generateSelector(el) : fallback;
   };
+  const reportedStyles = styleChanges.map(c => {
+    const selector = liveSelector(c.elementId, c.selector);
+    return {
+      id: c.id, status: c.status || 'todo',
+      elementId: c.elementId, timestamp: c.timestamp,
+      viewportWidth: c.viewportWidth, breakpoint: c.breakpoint,
+      selector, label: c.label, property: c.property,
+      oldValue: c.oldValue, newValue: c.newValue,
+      ...(c.groupId ? { groupId: c.groupId } : {}),
+      ...(c.groupKind ? { groupKind: c.groupKind } : {}),
+      ...(c.groupLabel ? { groupLabel: c.groupLabel } : {}),
+      cssRule: `${selector} { ${c.property.replace(/[A-Z]/g,m=>'-'+m.toLowerCase())}: ${c.newValue}; }`,
+    };
+  });
+  const consolMap = new Map<string, {
+    groupId: string;
+    label: string;
+    rawValue: string;
+    targetToken: string;
+    properties: Set<string>;
+    selectors: Set<string>;
+    count: number;
+  }>();
+  for (const s of reportedStyles) {
+    if (s.groupKind !== 'consolidate' || !s.groupId) continue;
+    let entry = consolMap.get(s.groupId);
+    if (!entry) {
+      entry = {
+        groupId: s.groupId,
+        label: s.groupLabel || `Consolidate ${s.oldValue} → ${s.newValue}`,
+        rawValue: s.oldValue,
+        targetToken: s.newValue,
+        properties: new Set(),
+        selectors: new Set(),
+        count: 0,
+      };
+      consolMap.set(s.groupId, entry);
+    }
+    entry.properties.add(s.property);
+    entry.selectors.add(s.selector);
+    entry.count++;
+  }
+  const designSystemConsolidations = Array.from(consolMap.values()).map(c => ({
+    groupId: c.groupId,
+    label: c.label,
+    rawValue: c.rawValue,
+    targetToken: c.targetToken,
+    properties: Array.from(c.properties),
+    selectors: Array.from(c.selectors),
+    count: c.count,
+  }));
   return {
     pageUrl: window.location.href,
     pageTitle: document.title,
     tokenChanges,
-    ...(tokenChanges.length > 0 ? { tokenGuidance: TOKEN_GUIDANCE } : {}),
-    styleChanges: styleChanges.map(c => {
-      const selector = liveSelector(c.elementId, c.selector);
-      return {
-        id: c.id, status: c.status || 'todo',
-        elementId: c.elementId, timestamp: c.timestamp,
-        viewportWidth: c.viewportWidth, breakpoint: c.breakpoint,
-        selector, label: c.label, property: c.property,
-        oldValue: c.oldValue, newValue: c.newValue,
-        cssRule: `${selector} { ${c.property.replace(/[A-Z]/g,m=>'-'+m.toLowerCase())}: ${c.newValue}; }`,
-      };
-    }),
+    ...(designSystemConsolidations.length > 0 ? { designSystemConsolidations } : {}),
+    ...((tokenChanges.length > 0 || designSystemConsolidations.length > 0) ? { tokenGuidance: TOKEN_GUIDANCE } : {}),
+    styleChanges: reportedStyles,
     textChanges: textChanges.map(c => ({
       id: c.id, status: c.status || 'todo',
       elementId: c.elementId, timestamp: c.timestamp,

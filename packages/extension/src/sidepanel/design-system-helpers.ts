@@ -530,3 +530,64 @@ export function buildFilteredDesignSystemExport(opts: {
     summary: `${filteredTokens.length} token${filteredTokens.length === 1 ? '' : 's'}`,
   };
 }
+
+const SCALE_PROPS: Record<'spacing' | 'radius' | 'fontSize' | 'shadow', Set<string>> = {
+  spacing: new Set([
+    'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+    'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
+    'gap', 'rowGap', 'columnGap',
+  ]),
+  radius: new Set([
+    'borderTopLeftRadius', 'borderTopRightRadius',
+    'borderBottomRightRadius', 'borderBottomLeftRadius',
+  ]),
+  fontSize: new Set(['fontSize']),
+  shadow: new Set(['boxShadow', 'textShadow']),
+};
+
+export interface ConsolidatedScaleMatch {
+  cssVar: string;
+  count: number;
+  groupId?: string;
+}
+
+/**
+ * Look up the active design-system consolidation mapping (if any) for a Detected scale entry.
+ * Derived directly from `styleChanges` so undoing or reverting in Changes updates Detected automatically.
+ */
+export function findConsolidatedTokenForScaleEntry(
+  scale: 'spacing' | 'radius' | 'fontSize' | 'shadow',
+  rawValue: string,
+  styleChanges: ReadonlyArray<{
+    property: string;
+    oldValue?: string;
+    newValue?: string;
+    groupKind?: string;
+    groupId?: string;
+  }>,
+): ConsolidatedScaleMatch | null {
+  const propSet = SCALE_PROPS[scale];
+  if (!propSet || !rawValue) return null;
+  const targetN = parseFloat(rawValue);
+  let latestCssVar = '';
+  let latestGroupId: string | undefined;
+  let count = 0;
+
+  for (const c of styleChanges) {
+    if (c.groupKind !== 'consolidate' || !propSet.has(c.property)) continue;
+    const oldV = c.oldValue || '';
+    const matchesOld = oldV === rawValue || (
+      scale !== 'shadow' &&
+      isFinite(targetN) &&
+      isFinite(parseFloat(oldV)) &&
+      Math.abs(parseFloat(oldV) - targetN) < 0.5
+    );
+    if (!matchesOld) continue;
+    const m = (c.newValue || '').match(/^var\(\s*(--[\w-]+)/);
+    if (!m) continue;
+    latestCssVar = m[1];
+    latestGroupId = c.groupId;
+    count++;
+  }
+  return latestCssVar ? { cssVar: latestCssVar, count, groupId: latestGroupId } : null;
+}

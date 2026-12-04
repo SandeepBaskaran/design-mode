@@ -52,6 +52,7 @@ import {
 } from './contrast';
 import {
   buildFilteredDesignSystemExport,
+  findConsolidatedTokenForScaleEntry,
   formatEditedColorForToken,
   formatRgbaDisplay,
   formatScopeMeta,
@@ -6932,29 +6933,41 @@ function renderTokensView(): string {
       g.entries.map(e => {
         const swatch = renderSwatch(g.group, e.value);
         const driftBadge = e.driftOf
-          ? '<span class="dm-token-drift" title="Close to ' + escapeAttr(e.driftOf) + ' — possible drift">' + icon('alertTriangle', 10) + ' ' + escapeAttr(e.driftOf) + '</span>'
+          ? '<span class="dm-token-drift" title="Recommended token near ' + escapeAttr(e.value) + ' — pick ' + escapeAttr(e.driftOf) + ' in Replace with…">' + icon('wand', 10) + ' ' + escapeAttr(e.driftOf) + '</span>'
           : '';
         // "Replace with…" select. Only shown when the row is numeric
         // (skip shadows; same-string match is the only useful relation).
         const scaleKey = g.key === 'detected-spacing' ? 'spacing' :
                          g.key === 'detected-radius' ? 'radius' :
                          g.key === 'detected-fontSize' ? 'fontSize' : 'shadow';
+        const consolidated = findConsolidatedTokenForScaleEntry(scaleKey, e.value, styleChanges);
+        const mappedCssVar = consolidated?.cssVar || '';
         let replaceSelect = '';
         if (scaleKey !== 'shadow') {
-          const opts = closestVarOptions(e, g.group);
+          const opts = closestVarOptions(e, g.group).slice();
+          if (mappedCssVar && !opts.some(o => o.cssVar === mappedCssVar)) {
+            const tok = ds.tokens.find(t => t.cssVar === mappedCssVar);
+            const val = tok ? (tok.resolvedValue || tok.value) : '';
+            opts.unshift({ kind: 'exact', cssVar: mappedCssVar, value: val, delta: 0 });
+          }
           if (opts.length > 0) {
             const fmt = (o: typeof opts[number]) => {
               const sign = o.delta === 0 ? 'exact' : (o.delta > 0 ? '+' + Math.round(o.delta * 100) / 100 : Math.round(o.delta * 100) / 100);
-              return o.cssVar + ' (' + o.value + ')' + (o.delta === 0 ? '' : ' · ' + sign);
+              const valPart = o.value ? ' (' + o.value + ')' : '';
+              return (o.cssVar === mappedCssVar ? '✓ ' : '') + o.cssVar + valPart + (o.delta === 0 || !o.value ? '' : ' · ' + sign);
             };
             const optionPayload = (o: typeof opts[number]) =>
               JSON.stringify({ scale: scaleKey, rawValue: e.value, cssVar: o.cssVar });
             const optionsHtml = opts.map(o =>
-              '<option value="' + escapeAttr(optionPayload(o)) + '">' + escapeAttr(fmt(o)) + '</option>'
+              '<option value="' + escapeAttr(optionPayload(o)) + '"' + (o.cssVar === mappedCssVar ? ' selected' : '') + '>' + escapeAttr(fmt(o)) + '</option>'
             ).join('');
+            const selectTitle = mappedCssVar
+              ? 'Consolidated ' + e.value + ' → var(' + mappedCssVar + ') (' + consolidated!.count + ' occurrence' + (consolidated!.count === 1 ? '' : 's') + ') — choose another token to switch, or revert in Changes'
+              : 'Replace every on-page occurrence of ' + e.value + ' with a declared token';
+            const mappedValAttr = mappedCssVar ? optionPayload({ kind: 'exact', cssVar: mappedCssVar, value: '', delta: 0 }) : '';
             replaceSelect =
-              '<select class="dm-detected-replace" data-dm-detected-replace title="Replace every on-page occurrence of ' + escapeAttr(e.value) + ' with a declared token">' +
-                '<option value="" selected>Replace with…</option>' +
+              '<select class="dm-detected-replace" data-dm-detected-replace data-mapped="' + (mappedCssVar ? 'true' : 'false') + '" data-dm-mapped-val="' + escapeAttr(mappedValAttr) + '" title="' + escapeAttr(selectTitle) + '">' +
+                '<option value=""' + (mappedCssVar ? ' disabled' : ' selected') + '>Replace with…</option>' +
                 optionsHtml +
               '</select>';
           }
@@ -9452,8 +9465,12 @@ function renderChangesTab(): string {
   // can keep all of an element's edits together while preserving relative
   // age across groups.
   const groupFirstTouch = new Map<string, number>();
+  const itemSortKey = (it: ChangeItem) =>
+    it.type === 'style'
+      ? styleChangeGroupKey(it.data, changesGrouping)
+      : ((it.data as any).elementId || (it.data as any).selector || 'unknown');
   for (const it of allItemsRaw) {
-    const k = (it.data as any).elementId || (it.data as any).selector || 'unknown';
+    const k = itemSortKey(it);
     const ts = (it.data as any).timestamp || 0;
     const cur = groupFirstTouch.get(k);
     if (cur === undefined || ts < cur) groupFirstTouch.set(k, ts);
@@ -9461,8 +9478,8 @@ function renderChangesTab(): string {
   const sortItems = (a: ChangeItem, b: ChangeItem): number => {
     if (changesSort === 'newest') return ((b.data as any).timestamp || 0) - ((a.data as any).timestamp || 0);
     if (changesSort === 'element') {
-      const ka = (a.data as any).elementId || (a.data as any).selector || 'unknown';
-      const kb = (b.data as any).elementId || (b.data as any).selector || 'unknown';
+      const ka = itemSortKey(a);
+      const kb = itemSortKey(b);
       const ga = groupFirstTouch.get(ka) || 0;
       const gb = groupFirstTouch.get(kb) || 0;
       if (ga !== gb) return ga - gb;
@@ -9493,7 +9510,11 @@ function renderChangesTab(): string {
   // Apply filter (kind chips) and search (selector / property / value / text).
   const q = changesSearch.trim().toLowerCase();
   const matches = (item: ChangeItem): boolean => {
-    if (changesFilter !== 'all' && item.type !== changesFilter) return false;
+    if (changesFilter === 'token') {
+      if (item.type !== 'token' && !(item.type === 'style' && item.data.groupKind === 'consolidate')) return false;
+    } else if (changesFilter !== 'all' && item.type !== changesFilter) {
+      return false;
+    }
     // Comments sub-filter — narrows to open or resolved only when the user
     // has the resolved-filter set. Non-comment items always pass.
     if (item.type === 'comment' && commentsResolvedFilter !== 'all') {
@@ -9515,7 +9536,8 @@ function renderChangesTab(): string {
       const c = item.data;
       return c.property.toLowerCase().includes(q) ||
         (c.oldValue || '').toLowerCase().includes(q) ||
-        (c.newValue || '').toLowerCase().includes(q);
+        (c.newValue || '').toLowerCase().includes(q) ||
+        (c.groupLabel || '').toLowerCase().includes(q);
     }
     if (item.type === 'text') {
       return (item.data.attributeName || '').toLowerCase().includes(q) ||
@@ -9621,7 +9643,7 @@ function renderChangesTab(): string {
     text: allItems.filter(i => i.type === 'text').length,
     dom: allItems.filter(i => i.type === 'dom').length,
     comment: allItems.filter(i => i.type === 'comment').length,
-    token: allItems.filter(i => i.type === 'token').length,
+    token: allItems.filter(i => i.type === 'token' || (i.type === 'style' && i.data.groupKind === 'consolidate')).length,
   };
   const fchip = (f: ChangesFilter, label: string, alwaysShow = false) => {
     const active = changesFilter === f;
@@ -9806,12 +9828,19 @@ function renderChangesTab(): string {
       })),
     }, liveElementIds, domTree.length > 0, activeRouteKey);
 
+    const isConsolidateGroup = key.startsWith('consolidate:');
+    const consolidateIcon = isConsolidateGroup
+      ? '<span style="color:var(--dm-purple);display:flex;flex-shrink:0;" title="Design system consolidation">' + icon('wand', 10) + '</span>' +
+        '<span style="font-size:8px;padding:1px 5px;border-radius:9999px;background:var(--dm-purple-bg,rgba(139,92,246,0.14));border:1px solid var(--dm-purple-border,rgba(139,92,246,0.28));color:var(--dm-purple);font-weight:600;letter-spacing:0.35px;flex-shrink:0;">DESIGN SYSTEM</span>'
+      : '';
+
     const header = componentHeader + '<div class="dm-change-group-header" data-dm-change-group="' + escapeAttr(key) + '"' + (isStale ? ' style="opacity:0.7;"' : '') + '>' +
       '<span style="color:var(--dm-text-dim);display:flex;">' + icon(chevIcon as keyof typeof icons, 10) + '</span>' +
-      '<span style="font-family:inherit;font-size:10px;color:var(--dm-text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="' + escapeAttr(group.selector) + (isStale ? ' (element no longer reachable)' : '') + '">' + escapeAttr(group.label || group.selector) + '</span>' +
+      consolidateIcon +
+      '<span style="font-family:inherit;font-size:10px;color:' + (isConsolidateGroup ? 'var(--dm-text)' : 'var(--dm-text-secondary)') + ';overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;' + (isConsolidateGroup ? 'font-weight:500;' : '') + '" title="' + escapeAttr(isConsolidateGroup ? group.label + ' — design system token consolidation across ' + count + ' occurrences' : (group.selector + (isStale ? ' (element no longer reachable)' : ''))) + '">' + escapeAttr(group.label || group.selector) + '</span>' +
       (isStale ? '<span style="font-size:8px;padding:1px 6px;border-radius:9999px;background:rgba(0,0,0,0.06);color:var(--dm-text-dim);font-weight:600;text-transform:uppercase;letter-spacing:0.4px;flex-shrink:0;">stale</span>' : '') +
-      '<span style="font-size:9px;background:var(--dm-accent-bg);color:var(--dm-accent);border-radius:8px;padding:1px 6px;flex-shrink:0;">' + count + '</span>' +
-      (group.elementId ? '<button data-dm-select-change-el="' + escapeAttr(group.elementId) + '" title="Select element" style="background:none;border:none;color:var(--dm-text-dim);cursor:pointer;display:flex;padding:2px;flex-shrink:0;">' + icon('crosshair', 10) + '</button>' : '') +
+      '<span style="font-size:9px;background:' + (isConsolidateGroup ? 'var(--dm-purple-bg,rgba(139,92,246,0.14))' : 'var(--dm-accent-bg)') + ';color:' + (isConsolidateGroup ? 'var(--dm-purple)' : 'var(--dm-accent)') + ';border-radius:8px;padding:1px 6px;flex-shrink:0;">' + count + '</span>' +
+      (group.elementId && !isConsolidateGroup ? '<button data-dm-select-change-el="' + escapeAttr(group.elementId) + '" title="Select element" style="background:none;border:none;color:var(--dm-text-dim);cursor:pointer;display:flex;padding:2px;flex-shrink:0;">' + icon('crosshair', 10) + '</button>' : '') +
       '<button data-dm-revert-group="' + escapeAttr(key) + '" title="Revert all changes in this group" style="background:none;border:none;color:var(--dm-danger);cursor:pointer;display:flex;padding:2px;flex-shrink:0;">' + icon('trash', 10) + '</button>' +
       '</div>';
 
@@ -10749,6 +10778,15 @@ function render() {
       // Preserve focused inputs and contenteditables across re-render so
       // typing isn't interrupted (cursor position, selection, etc).
       if (fromEl === document.activeElement) {
+        if (fromEl.tagName === 'SELECT' && fromEl.hasAttribute('data-dm-detected-replace')) {
+          if (
+            fromEl.getAttribute('data-mapped') !== toEl.getAttribute('data-mapped') ||
+            fromEl.getAttribute('data-dm-mapped-val') !== toEl.getAttribute('data-dm-mapped-val')
+          ) {
+            return true;
+          }
+          return false;
+        }
         if (fromEl.tagName === 'INPUT' || fromEl.tagName === 'TEXTAREA' || fromEl.tagName === 'SELECT') return false;
         if ((fromEl as HTMLElement).isContentEditable) {
           // EXCEPTION: the typography richtext editor stamps the
@@ -10765,6 +10803,12 @@ function render() {
         }
       }
       return true;
+    },
+    onElUpdated(el) {
+      if (el.tagName === 'SELECT' && el.hasAttribute('data-dm-detected-replace')) {
+        const mappedVal = el.getAttribute('data-dm-mapped-val');
+        if (mappedVal !== null) (el as HTMLSelectElement).value = mappedVal;
+      }
     },
   });
 
@@ -13583,19 +13627,20 @@ function setupDelegation() {
       return;
     }
 
-    // Detected tab — "Replace with…" dropdown. Selecting an option
-    // dispatches the consolidate message; on success we reset the
-    // dropdown to its placeholder so the UI doesn't lie about state.
+    // Detected tab — "Replace with…" dropdown. Keeps the chosen token
+    // selected on success (via `styleChanges`) so the user clearly sees
+    // the active mapping; resets cleanly on failure or Changes revert.
     const replaceSel = target.closest<HTMLSelectElement>('[data-dm-detected-replace]');
     if (replaceSel && replaceSel.value) {
+      const prevMappedVal = replaceSel.dataset.dmMappedVal || '';
       let payload: { scale: string; rawValue: string; cssVar: string } | null = null;
       try { payload = JSON.parse(replaceSel.value); } catch {}
-      // Reset the dropdown selection regardless of outcome.
-      replaceSel.value = '';
-      if (!payload) return;
+      if (!payload) { replaceSel.value = prevMappedVal; return; }
       runInspectorAction(send({ type: 'SP_CONSOLIDATE_DETECTED', scale: payload.scale, rawValue: payload.rawValue, cssVar: payload.cssVar }).then((r: any) => {
         if (!r?.ok) {
-          showCaptureToast('error', 'Nothing to consolidate.');
+          replaceSel.value = prevMappedVal;
+          showCaptureToast('error', 'No unlinked occurrences of ' + payload!.rawValue + ' found to replace.');
+          render();
           return;
         }
         if (r?.styleChanges) styleChanges = r.styleChanges;
@@ -13603,9 +13648,9 @@ function setupDelegation() {
         if (r?.redoCount != null) redoCount = r.redoCount;
         showCaptureToast('success',
           'Replaced ' + r.touched + ' occurrence' + (r.touched === 1 ? '' : 's') + ' of ' + payload!.rawValue + ' with var(' + payload!.cssVar + ').');
-        // Refresh the design system so updated value-counts roll in.
+        // Refresh the design system so updated value-counts and mapped badge roll in.
         designSystem = null;
-        return refreshDesignSystem();
+        return refreshDesignSystem(true);
       }));
       return;
     }

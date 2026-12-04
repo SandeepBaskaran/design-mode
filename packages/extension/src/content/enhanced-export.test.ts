@@ -71,3 +71,40 @@ test('mixed attribute and text edits preserve chronology, text word-diff and rew
   assert.ok(result.indexOf('a.link text:') < result.indexOf('a.link text →'));
   assert.ok(result.indexOf('a.link text →') < result.indexOf('a.link href:'));
 });
+
+test('consolidated Detected replacements emit a dedicated Design system consolidations section', () => {
+  const deps: Record<string, unknown> = {
+    './helpers': { getElementById: () => null },
+    './change-tracker': {
+      getStyleChanges: () => [
+        {
+          id: 's1', elementId: 'e1', selector: '.card', label: 'div.card',
+          property: 'borderTopLeftRadius', oldValue: '8px', newValue: 'var(--radius)',
+          timestamp: 1, groupKind: 'consolidate', groupId: 'con-1', groupLabel: 'Consolidate 8px → var(--radius)',
+        },
+        {
+          id: 's2', elementId: 'e2', selector: '.btn', label: 'button.btn',
+          property: 'borderTopRightRadius', oldValue: '8px', newValue: 'var(--radius)',
+          timestamp: 1, groupKind: 'consolidate', groupId: 'con-1', groupLabel: 'Consolidate 8px → var(--radius)',
+        },
+      ],
+      getTextChanges: () => [],
+      getDomChanges: () => [],
+    },
+    './source-detection': {},
+    './root-var-store': { getTokenEdits: () => [] },
+    './token-engine': { getTokenIndex: () => ({ tokens: [] }) },
+  };
+  const mod = { exports: {} as { exportMarkdown: () => string } };
+  runInNewContext(code, {
+    module: mod,
+    require: (name: string) => deps[name],
+    document: { title: 'Consolidate fixture' },
+    window: { location: { href: 'https://example.test/' } },
+  });
+  const md = mod.exports.exportMarkdown();
+  assert.ok(md.includes('## Design system consolidations'));
+  assert.ok(md.includes('Replace hardcoded `8px`'));
+  assert.ok(md.includes('`var(--radius)`'));
+  assert.ok(md.includes('2 occurrences'));
+});

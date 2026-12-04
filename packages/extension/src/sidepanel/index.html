@@ -834,6 +834,12 @@
       border-radius: 3px;
       cursor: pointer;
     }
+    .dm-detected-replace[data-mapped="true"] {
+      color: var(--dm-accent);
+      background: var(--dm-accent-bg);
+      border-color: var(--dm-accent-border);
+      font-weight: 500;
+    }
     .dm-detected-replace:hover {
       color: var(--dm-text);
       border-color: var(--dm-accent-border);
@@ -999,12 +1005,13 @@
       flex-shrink: 0;
       display: inline-flex;
       align-items: center;
-      gap: 2px;
+      gap: 3px;
       padding: 2px 6px;
       font-size: 9px;
       font-family: inherit;
-      color: #f59e0b;
-      background: rgba(245, 158, 11, 0.14);
+      color: var(--dm-purple);
+      background: var(--dm-purple-bg, rgba(139, 92, 246, 0.14));
+      border: 1px solid var(--dm-purple-border, rgba(139, 92, 246, 0.28));
       border-radius: 9999px;
     }
 
