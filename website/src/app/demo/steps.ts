@@ -73,7 +73,7 @@ export const STEPS: Step[] = [
     id: "inspector",
     title: "Inspector mode",
     body: [
-      "Toggle Inspect with the crosshair icon (or Alt+I). Hovering outlines elements and updates the indicator chip to 'Hovering'; clicking locks the layer as 'Selected' in the Design tab.",
+      "Toggle Inspect with the crosshair icon (or Alt+Shift+I). Hovering outlines elements and updates the indicator chip to 'Hovering'; clicking locks the layer as 'Selected' in the Design tab.",
       "If Chrome's device toolbar uses touch emulation and blocks hover events, the panel shows a quick prompt to switch it off or continue with tap-to-select.",
     ],
     tryIt:
@@ -88,8 +88,8 @@ export const STEPS: Step[] = [
     id: "multi-select",
     title: "Multi-select & distribute",
     body: [
-      "Hold Shift (or Cmd/Ctrl) and click to select multiple elements at once—Design-tab edits apply to the whole selection, and Position unlocks Figma-style horizontal/vertical Distribute buttons.",
-      "You can also toggle multi-select in Layers or tick 'Select matching layers' in the indicator chip to grab every element with the same tag and class.",
+      "Hold Shift (or Cmd/Ctrl) and click on the page or in Layers to select multiple elements at once—Design-tab edits apply to the whole selection, and Position unlocks Figma-style horizontal/vertical Distribute buttons.",
+      "You can also tick 'Select matching layers' in the indicator chip to grab every element with the same tag and class.",
     ],
     tryIt:
       "Select the first card below, Shift-click the other two, and change their fill colour together. Try Distribute in Position, then test 'Select matching layers'.",
@@ -110,18 +110,18 @@ export const STEPS: Step[] = [
     id: "annotate-draw",
     title: "Comments & regions",
     body: [
-      "Drop numbered comment pins on any element (Alt+C) or drag a region box (Alt+R). Both track in the Changes tab under the Comments filter without altering page styles.",
+      "Drop numbered comment pins on any element (Alt+Shift+C) or drag a region box (Alt+Shift+R). Both track in the Changes tab under the Comments filter without altering page styles.",
       "Copy as Prompt includes region coordinates; JSON export bundles a zip with one PNG per region when region notes exist.",
     ],
     tryIt:
-      "Press Alt+C to drop a pin on the note below, then Alt+R to drag a region box around it. Check Changes → Comments.",
+      "Press Alt+Shift+C to drop a pin on the note below, then Alt+Shift+R to drag a region box around it. Check Changes → Comments.",
     targetId: "annotate-draw",
   },
   {
     id: "layers",
     title: "Layers panel",
     body: [
-      "Browse and search the page's DOM tree by tag, class, id, or smart name. Drag rows to reorder elements, toggle visibility with the eye icon, or enable multi-select.",
+      "Browse and search the page's DOM tree by tag, class, id, or smart name. Drag rows to reorder elements, toggle visibility with the eye icon (or Alt+Shift+H), or Cmd/Ctrl-click and Shift-click rows to multi-select with a sticky bulk-action bar. Alt+1 jumps straight to Layers.",
     ],
     tryIt:
       "Open the Layers tab, search for 'card' or 'demo', and drag-reorder one of the list items below.",
@@ -138,10 +138,10 @@ export const STEPS: Step[] = [
     id: "design-indicator",
     title: "Indicator + Icon + Media",
     body: [
-      "The top indicator chip shows 'Selected', 'Hovering', or 'Page', with a CSS button for computed styles. Selecting a known SVG icon (Lucide, FontAwesome) surfaces an Icon section; images, video, and SVGs surface a Media preview with a Download button.",
+      "The top indicator chip shows 'Selected', 'Hovering', or 'Page', with a CSS button for computed styles. Selecting a known SVG icon (Lucide, FontAwesome) surfaces a compact Icon row (`library · name`); images, video, and SVGs surface a Media preview with side-by-side Copy and Download actions.",
     ],
     tryIt:
-      "Select the heart icon and photo below to see the Icon and Media sections above Position. Click Download on the photo.",
+      "Select the heart icon and photo below to see the Icon and Media sections above Position. Try Copy or Download on the photo.",
     targetId: "design-indicator",
     parentId: "design",
   },
@@ -260,7 +260,7 @@ export const STEPS: Step[] = [
     id: "presets",
     title: "Presets",
     body: [
-      "Open the Design system panel (swatch-book icon) to save, apply, edit, delete, or import/export reusable style presets across all eight Design-tab sections.",
+      "Open the Design system panel (swatch-book icon or Alt+Shift+T) to save, apply, edit, delete, or import/export reusable style presets across all eight Design-tab sections.",
     ],
     tryIt:
       "Open the swatch-book icon, apply a seeded preset to the block below, then save the block's styles as a new preset.",
@@ -270,7 +270,7 @@ export const STEPS: Step[] = [
     id: "changes",
     title: "Changes panel",
     body: [
-      "Tracks every style, text, DOM, and breakpoint-tagged edit with 'View Original' / 'View Changes' toggling. Revert individual edits, batch-apply a change to matching elements, or export JSON and CSS (Alt+X).",
+      "Tracks every style, text, DOM, and breakpoint-tagged edit with live Original preview toggling (Alt+Shift+O). Revert individual edits, batch-apply a change to matching elements, or export JSON and CSS (Alt+Shift+X). Alt+3 jumps straight to Changes.",
     ],
     tryIt:
       "Open the Changes tab, toggle 'View Original', test Batch apply (zap icon) on a style change, and export JSON.",
@@ -283,7 +283,7 @@ export const STEPS: Step[] = [
     id: "action-row",
     title: "Action row",
     body: [
-      "The toolbar above the tabs gives quick access to Parent/Child navigation, Duplicate/Remove, Comment, Pause animations, Screenshot, Design system (swatch-book), and Undo/Redo.",
+      "The toolbar above the tabs gives quick access to Parent/Child navigation (Alt+↑/↓), Duplicate (Alt+Shift+V), Delete (Delete / Backspace), Comment (Alt+Shift+C), Annotate (Alt+Shift+R), Screenshot (Alt+Shift+S), Design system (Alt+Shift+T), and Undo/Redo (Cmd/Ctrl+Z & Cmd/Ctrl+Shift+Z). Hover any icon to see its keycap shortcut.",
     ],
     tryIt:
       "Select the badge below, walk Parent/Child, duplicate and remove it, then click Pause animations to freeze the pulse.",

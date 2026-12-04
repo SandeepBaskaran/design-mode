@@ -68,6 +68,7 @@ export const blogContextualLinks: Record<string, ContextualLink[]> = {
     demo,
   ],
   "design-mode-2-0-0-release": [changelog, browsers],
+  "design-mode-3-3-0-release": [changelog, browsers, demo, tailwind],
   "turn-visual-edits-into-precise-ai-prompts": [changes, demo, tailwind],
   "redesigning-a-tailwind-landing-page-with-claude-code": [tailwind],
 };

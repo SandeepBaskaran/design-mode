@@ -253,44 +253,7 @@ browser.runtime.onConnect.addListener((port) => {
   });
 });
 
-// Toggle via keyboard command (Alt+D). Firefox's sidebarAction.open() must run
-// synchronously inside the user-gesture stack, so on Firefox we open FIRST
-// (it targets the active window, no tab lookup needed) before any await.
-let screenshotCommandAt = 0;
-browser.commands.onCommand.addListener((command, tab) => {
-  if (command === 'dm-capture-screenshot') {
-    const now = Date.now();
-    if (now - screenshotCommandAt < 800) return;
-    screenshotCommandAt = now;
-    if (IS_SAFARI) {
-      void browser.tabs.query({ active: true, lastFocusedWindow: true }).then(([active]) => {
-        if (active?.id == null) return;
-        for (const [port, bound] of panelPorts) {
-          if (bound === active.id) { try { port.postMessage({ type: 'REQUEST_SCREENSHOT' }); } catch {} }
-        }
-      }).catch(() => {});
-      return;
-    }
-    const boundTabId = tab?.id != null && panelsForTab(tab.id) > 0 ? tab.id : pinnedTabId;
-    if (boundTabId == null) return;
-    const surfaces = [...panelPorts.entries()].filter(([, tabId]) => tabId === boundTabId);
-    const selected = surfaces.find(([port]) => panelSurfaces.get(port) === 'pip')
-      ?? surfaces.find(([port]) => panelSurfaces.get(port) === 'popout')
-      ?? surfaces[surfaces.length - 1];
-    try { selected?.[0].postMessage({ type: 'REQUEST_SCREENSHOT' }); } catch {}
-    return;
-  }
-  if (command !== 'toggle-design-mode' || IS_SAFARI) return;
-  if (IS_FIREFOX) {
-    handleActionOrCommand(tab);
-    return;
-  }
-  if (!launchSurfaceReady) {
-    restoreLaunchSurfaceFromGesture(tab);
-    return;
-  }
-  handleActionOrCommand(tab);
-});
+// `_execute_action` in manifest `commands` invokes `browser.action.onClicked` natively.
 
 // Helper: forward message to the tab the sending panel is bound to. Captures
 // `currentTargetTab` synchronously (before any await) so concurrent messages
@@ -607,6 +570,17 @@ function dispatchPanelMessage(msg: any, sender: chrome.runtime.MessageSender, se
     forwardToPinnedTab({ type: 'TRIGGER_SHORTCUT', action: msg.action }, sendResponse);
     return true;
   }
+  if (msg.type === 'SP_GET_BROWSER_COMMANDS') {
+    if (IS_SAFARI || !browser.commands?.getAll) {
+      sendResponse({ commands: [] });
+      return false;
+    }
+    browser.commands.getAll().then(
+      (commands) => sendResponse({ commands: commands.map(c => ({ name: c.name, shortcut: c.shortcut || '' })) }),
+      () => sendResponse({ commands: [] }),
+    );
+    return true;
+  }
   if (msg.type === 'SP_SET_INSPECT') {
     forwardToPinnedTab({ type: 'SET_INSPECT', on: msg.on }, sendResponse);
     return true;
@@ -874,6 +848,12 @@ function handleActionOrCommand(tab?: chrome.tabs.Tab): void {
   if (surface === 'side-panel') {
     if (tab?.windowId != null) openPanel({ windowId: tab.windowId }).catch((err) => console.error('[DM] Failed to open side panel:', err));
     else if (tab?.id != null) openPanel({ tabId: tab.id }).catch((err) => console.error('[DM] Failed to open side panel:', err));
+    return;
+  }
+  if (!IS_FIREFOX && !IS_SAFARI && tab?.id != null && panelsForTab(tab.id) > 0) {
+    for (const [port, boundTabId] of panelPorts) {
+      if (boundTabId === tab.id) { try { port.postMessage({ type: 'CLOSE_PANEL' }); } catch {} }
+    }
     return;
   }
   const openFloating = (tabId: number) => {

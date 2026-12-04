@@ -6,6 +6,7 @@
 // ============================================================
 
 import '../platform/polyfill';
+import { IS_SAFARI } from '../platform/target';
 import { rebaseHiddenEffectValue } from './hidden-effects';
 import { whenUserStylesPainted, withTemporaryUserStyles } from './user-styles';
 import { validateImportPayload } from './import-validation';
@@ -28,7 +29,7 @@ import { initCustomCursor, applyBaseCursor, clearBaseCursor } from './custom-cur
 import { getStyleChanges, getTextChanges, getDomChanges, clearAllChanges, applyStyleChange, applyWithCompanions, computeCompanions, applyTextChange, applyHtmlChange, applyAttributeChange, removeStyleChange, removeDomChange, removeTextChange, recordDomChange, connectToServer, disconnectFromServer, isConnected, isAgentConnected, getChangeReport, reorderChange, getAllChanges, replaySession, setOverridesEnabled, applyChangesPayload, setUnhandledMessageHandler, sendRelayResponse, setChangesStatus, syncCommentChange, syncCommentDeleted, stageAgentHandoff, getFeedbackSessionView, isLiveFeedbackSupported, stopFeedbackSessionFromUi } from './change-tracker';
 import { isSafeRichTextHref } from '../rich-text-preservation';
 import { copyElement, pasteElement, duplicateElement, moveElement } from './html-editor';
-import { isTypingTarget } from './shortcut-binding';
+import { shouldSuppressShortcut } from './shortcut-binding';
 import { deleteElements, type DeleteCommand } from './delete-command';
 import { beginMove, type MoveCommand } from './move-command';
 import { previewOriginal, restoreOriginalPreview } from './original-preview';
@@ -45,12 +46,13 @@ import {
   type PresetKind,
 } from './presets';
 import { getTokenIndex, invalidateTokenIndex, authoredTokenValueFor } from './token-engine';
+import { isViewportPageElement } from './viewport-page';
 import { setTokenEdit, resetTokenEdit, clearAllTokenEdits, getTokenEdits, peekTokenEdit } from './root-var-store';
 import { exportCSS, exportTailwind, exportSCSS, exportJSX, copyToClipboard } from './export';
 import { buildDomTree, isPageContentSealed } from './dom-tree';
 import { updateComment, addComment, addRegionComment, getPageComments, deleteComment, hideAllPins as hideCommentPins, showAllPins as showCommentPins, setCommentResolved, setCommentPinOffset, persistPageComments, renderPageComments, restoreCommentPins } from './comments';
 import { buildCloudSessionSummary, buildMcpItems } from './mcp-items';
-import { startRegionDraw, cancelRegionDraw, clearPendingRegionBox, type Region } from './region-annotate';
+import { startRegionDraw, cancelRegionDraw, clearPendingRegionBox, isRegionDrawActive, type Region } from './region-annotate';
 import { getChangeComponentContexts } from './change-context';
 // Source detection — kept; surfaced in the prompt + Design tab
 import { getSourceLocation, getComponentHierarchy, openInVSCode } from './source-detection';
@@ -528,18 +530,24 @@ function onElementSelected(info: ElementInfo) {
   const el = getElementById(info.id);
   const extra: any = {};
   if (el) {
-    const source = getSourceLocation(el);
-    if (source) {
-      extra.sourceLocation = source;
-      extra.componentHierarchy = getComponentHierarchy(el).map(c => c.name);
-    }
+    try {
+      const source = getSourceLocation(el);
+      if (source) {
+        extra.sourceLocation = source;
+        extra.componentHierarchy = getComponentHierarchy(el).map(c => c.name);
+      }
+    } catch {}
   }
   clearForceStateClasses();
   let pageStates = pageStatesSummary(emptyInspectedStates());
   if (el) {
-    const inspected = inspectElementStates(el);
-    pageStates = pageStatesSummary(inspected);
-    setPageStateForceCss(buildForceStateCss(info.id, inspected));
+    try {
+      const inspected = inspectElementStates(el);
+      pageStates = pageStatesSummary(inspected);
+      setPageStateForceCss(buildForceStateCss(info.id, inspected));
+    } catch {
+      clearPageStateForceCss();
+    }
   } else {
     clearPageStateForceCss();
   }
@@ -681,7 +689,7 @@ function ensureActiveRoute(): Promise<void> {
     if (!pending.saved) return;
     const hasEdits = pending.saved.styleChanges.length || pending.saved.textChanges.length || pending.saved.domChanges.length;
     const fresh = hasEdits ? routeTargetsAreFresh(pending.saved, outgoing)
-      : Array.from(document.body.querySelectorAll('*')).some(el => !outgoing.has(el) && !el.closest('[id^="dm-"]'));
+      : Array.from(document.body?.querySelectorAll('*') || []).some(el => !outgoing.has(el) && !el.closest('[id^="dm-"]'));
     if (!fresh) return;
     stop();
     // No await between checking node identities and the destructive replay.
@@ -693,8 +701,18 @@ function ensureActiveRoute(): Promise<void> {
   };
   const observer = new MutationObserver(attempt);
   observer.observe(document.documentElement, { childList: true, subtree: true });
-  // Timeout abandons replay, never treats the outgoing DOM as ready.
-  const timeout = setTimeout(stop, 30_000);
+  // Timeout abandons replay; if the destination route had no saved edits and
+  // mutated DOM in place, restore live inspection so SPA navigations don't
+  // stay locked until tab reload.
+  const timeout = setTimeout(() => {
+    stop();
+    const hasEdits = !!(pending.saved && (pending.saved.styleChanges.length || pending.saved.textChanges.length || pending.saved.domChanges.length));
+    if (!hasEdits && dmIsActiveInstance() && url === routeIdentity(location.href).url && generation === getRouteGeneration()) {
+      if (pendingRouteReplay === pending) pendingRouteReplay = null;
+      resumeRouteEditing();
+      notifyPanel('STATE_UPDATE', getFullState());
+    }
+  }, 30_000);
   cancelRouteReplay = stop;
   routeTransition = (async () => {
     pending.saved = await loadSession() || { styleChanges: [], textChanges: [], domChanges: [] };
@@ -787,11 +805,23 @@ function dispatchCloudMessage(msg: any) {
       return;
     }
     // Agent-initiated clear — local (CLEAR_CHANGES) and cloud
-    // (CLOUD_CLEAR_CHANGES) run the same full clear as the panel's
-    // Clear All, then refresh the panel since the user didn't click it.
+    // (CLOUD_CLEAR_CHANGES) either clear everything (`performSiteClear`) or,
+    // when `payload.ids` is provided, revert and remove only those change/comment IDs.
     case 'CLEAR_CHANGES':
     case 'CLOUD_CLEAR_CHANGES':
       (async () => {
+        const ids = Array.isArray(msg.payload?.ids)
+          ? msg.payload.ids.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+          : [];
+        if (ids.length > 0) {
+          let count = 0;
+          for (const id of ids) {
+            if (await removeSingleChangeById(id)) count++;
+          }
+          try { notifyPanel('CHANGES_UPDATE', await getChangesPayload()); } catch { /* panel closed */ }
+          sendRelayResponse(msg.requestId, { ok: true, count });
+          return;
+        }
         await performSiteClear();
         try { notifyPanel('CHANGES_UPDATE', await getChangesPayload()); } catch { /* panel closed */ }
         sendRelayResponse(msg.requestId, { ok: true });
@@ -1016,17 +1046,72 @@ function clearSelectionToHover() {
   notifyPanel('ELEMENT_DESELECTED', {});
 }
 
-function onHistoryKeyDown(event: KeyboardEvent) {
-  if (!on || !dmIsActiveInstance() || isTypingTarget(event.target) || event.isComposing || event.altKey) return;
-  if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z') return;
-  const type = event.shiftKey ? 'REDO' : 'UNDO';
-  if (!(event.shiftKey ? redoStack : undoStack).length) return;
-  event.preventDefault();
-  event.stopPropagation();
+function runHistoryAction(type: 'UNDO' | 'REDO'): boolean {
+  if (!(type === 'REDO' ? redoStack : undoStack).length) return false;
   handleContentMessage({ type }, {}, response => {
     notifyPanel('CHANGES_UPDATE', response);
     notifyPanel('STATE_UPDATE', getFullState());
   });
+  return true;
+}
+
+function onHistoryKeyDown(event: KeyboardEvent) {
+  if (!on || !dmIsActiveInstance() || shouldSuppressShortcut(event) || event.isComposing || event.altKey) return;
+  if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.key.toLowerCase() !== 'y') return;
+  if (!redoStack.length) return;
+  event.preventDefault();
+  event.stopPropagation();
+  runHistoryAction('REDO');
+}
+
+function selectParentElement(): ElementInfo | null {
+  const sid = getSelectedElementId();
+  const current = sid ? getElementById(sid) : null;
+  if (!current?.parentElement || current.parentElement === document.documentElement || current.parentElement === document.body.parentElement) return null;
+  return selectAndNotify(current.parentElement);
+}
+
+function selectChildElement(): ElementInfo | null {
+  const sid = getSelectedElementId();
+  const current = sid ? getElementById(sid) : null;
+  const firstChild = current?.children?.[0] as HTMLElement | undefined;
+  return firstChild ? selectAndNotify(firstChild) : null;
+}
+
+function duplicateSelectedElement(sid: string): any {
+  const nid = duplicateElement(sid);
+  if (!nid) return null;
+  const dupEl = getElementById(nid);
+  if (!dupEl) return null;
+  showSelect(dupEl);
+  const newInfo = buildElementInfo(dupEl);
+  setSelectedElementId(nid);
+  const dupParentId = dupEl.parentElement ? getOrAssignId(dupEl.parentElement as HTMLElement) : '';
+  const dupNextId = dupEl.nextElementSibling ? getOrAssignId(dupEl.nextElementSibling as HTMLElement) : null;
+  undoStack.push({ kind: 'dom', action: 'duplicate', elementId: nid, html: dupEl.outerHTML, parentId: dupParentId, nextSiblingId: dupNextId });
+  redoStack.length = 0;
+  return newInfo;
+}
+
+function toggleElementVisibility(elementId: string) {
+  const el = getElementById(elementId);
+  if (!el) return false;
+  const ours = getStyleChanges().find(c => c.elementId === elementId && c.property === 'display');
+  const computedHidden = window.getComputedStyle(el).display === 'none';
+  undoStack.push({ kind: 'visibility', elementId, wasHidden: computedHidden, oldDisplay: '' });
+  redoStack.length = 0;
+  if (ours && ours.newValue === 'none') {
+    applyStyleChange(elementId, 'display', '');
+  } else if (computedHidden) {
+    applyStyleChange(elementId, 'display', 'revert', undefined, {
+      groupKind: 'visibility', groupLabel: 'Shown',
+    });
+  } else {
+    applyStyleChange(elementId, 'display', 'none', undefined, {
+      groupKind: 'visibility', groupLabel: 'Hidden',
+    });
+  }
+  return true;
 }
 
 function deleteSelectedElements(ids: string[]) {
@@ -1055,18 +1140,76 @@ function registerAllShortcuts() {
     notifyPanel('ANIMATION_STATE', { payload: getAnimationState() });
   });
   registerShortcut('deselect', () => {
+    if (isRegionDrawActive() || pendingRegion) {
+      cancelRegionDraw();
+      clearPendingRegionBox();
+      pendingRegion = null;
+      notifyPanel('REGION_CANCELLED', {});
+      return;
+    }
     if (isMultiSelectActive()) disableMultiSelect();
     else clearSelectionToHover();
     notifyPanel('STATE_UPDATE', getFullState());
   });
+  registerShortcut('screenshot', () => {
+    notifyPanel('REQUEST_SCREENSHOT', {});
+  });
+  if (!IS_SAFARI) {
+    registerShortcut('toggle-design-mode', () => {
+      notifyPanel('CLOSE_PANEL', {});
+    });
+  }
+  registerShortcut('undo', () => {
+    runHistoryAction('UNDO');
+  });
+  registerShortcut('redo', () => {
+    runHistoryAction('REDO');
+  });
   registerShortcut('delete-element', () => {
-    deleteSelectedElements(isMultiSelectActive() ? getMultiSelectIds() : [getSelectedElementId() || '']);
+    if (isRegionDrawActive()) return;
+    const ids = isMultiSelectActive()
+      ? getMultiSelectIds()
+      : (hasExplicitSelection() && getSelectedElementId() ? [getSelectedElementId()!] : []);
+    if (ids.length > 0) deleteSelectedElements(ids);
+  });
+  registerShortcut('duplicate-element', () => {
+    const sid = getSelectedElementId();
+    if (!sid || !hasExplicitSelection()) return;
+    const info = duplicateSelectedElement(sid);
+    if (!info) return;
+    notifyPanel('ELEMENT_SELECTED', { payload: { ...info, element: undefined, layoutGuides: getLayoutGuidesFor(info.id) } });
+    notifyPanel('STATE_UPDATE', getFullState());
+    getChangesPayload().then(p => notifyPanel('CHANGES_UPDATE', {
+      ...p, undoCount: undoStack.length, redoCount: redoStack.length,
+    })).catch(() => {});
+  });
+  registerShortcut('toggle-visibility', () => {
+    const sid = getSelectedElementId();
+    if (!sid || !hasExplicitSelection() || !toggleElementVisibility(sid)) return;
+    notifyPanel('STATE_UPDATE', getFullState());
+    getChangesPayload().then(p => notifyPanel('CHANGES_UPDATE', {
+      ...p, undoCount: undoStack.length, redoCount: redoStack.length,
+    })).catch(() => {});
+  });
+  registerShortcut('select-parent', () => {
+    if (!hasExplicitSelection()) return;
+    selectParentElement();
+  });
+  registerShortcut('select-child', () => {
+    if (!hasExplicitSelection()) return;
+    selectChildElement();
+  });
+  registerShortcut('open-tokens', () => {
+    notifyPanel('TOGGLE_TOKENS', {});
+  });
+  registerShortcut('toggle-original', () => {
+    notifyPanel('TOGGLE_ORIGINAL_PREVIEW', {});
   });
   registerShortcut('export-css', () => {
     void ensureActiveRoute().then(() => renderSiteExportText('css')).then(css => copyToClipboard(css))
       .then(ok => notifyPanel('CSS_EXPORT_RESULT', { ok }), () => notifyPanel('CSS_EXPORT_RESULT', { ok: false }));
   });
-  // Alt+A — fast path to add a comment on the focused element. Reuses the
+  // Alt+Shift+C — fast path to add a comment on the focused element. Reuses the
   // existing comment infrastructure (pin + side-panel add field); no-op if
   // nothing is selected.
   registerShortcut('add-annotation', () => {
@@ -1074,7 +1217,7 @@ function registerAllShortcuts() {
     if (!sid || !hasExplicitSelection()) return;
     notifyPanel('OPEN_COMMENT_FOR_SELECTED', { elementId: sid });
   });
-  // Alt+R — drag a freeform rectangle to comment on a region of the page
+  // Alt+Shift+R — drag a freeform rectangle to comment on a region of the page
   // that isn't tied to a single element.
   registerShortcut('region-comment', () => { beginRegionDraw(); });
   // Alt+1 / Alt+2 / Alt+3 — jump to a side-panel tab without reaching
@@ -1112,6 +1255,96 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }, error => respond({ ok: false, error: String(error) }));
   return true;
 });
+
+// Revert and remove one change or comment by its tracked ID (supports raw
+// comment IDs returned by MCP `get_changes` as well as `comment-<id>` UI IDs).
+async function removeSingleChangeById(id: string): Promise<boolean> {
+  if (!id) return false;
+  if (id.startsWith('comment-')) {
+    const commentId = id.slice('comment-'.length);
+    await deleteComment(commentId);
+    syncCommentDeleted(commentId);
+    return true;
+  }
+  const styleChange = getStyleChanges().find(c => c.id === id);
+  if (styleChange) {
+    const el = getElementById(styleChange.elementId);
+    if (el) (el.style as any)[styleChange.property] = styleChange.oldValue;
+    removeStyleChange(id);
+    return true;
+  }
+  const textChange = getTextChanges().find(c => c.id === id);
+  if (textChange) {
+    const el = getElementById(textChange.elementId);
+    if (el) {
+      if (textChange.attributeName) {
+        if (textChange.oldText) el.setAttribute(textChange.attributeName, textChange.oldText);
+        else el.removeAttribute(textChange.attributeName);
+      } else if (textChange.isHtml) el.innerHTML = textChange.oldText;
+      else el.textContent = textChange.oldText;
+    }
+    removeTextChange(id);
+    return true;
+  }
+  const domChange = getDomChanges().find(c => c.id === id);
+  if (domChange) {
+    try {
+      if (domChange.action === 'duplicate' || domChange.action === 'insert') {
+        const el = getElementById(domChange.elementId) ||
+          (domChange.selector ? document.querySelector(domChange.selector) as HTMLElement | null : null);
+        if (el) el.remove();
+        document.querySelectorAll(`[data-dm-id="${domChange.elementId}"]`).forEach(n => n.remove());
+        document.querySelectorAll(`.dm-clone-${domChange.elementId}`).forEach(n => n.remove());
+        for (const c of getStyleChanges()) {
+          if (c.elementId === domChange.elementId) removeStyleChange(c.id);
+        }
+        for (const c of getTextChanges()) {
+          if (c.elementId === domChange.elementId) removeTextChange(c.id);
+        }
+        for (const c of getDomChanges()) {
+          if (c.id !== domChange.id && c.elementId === domChange.elementId) removeDomChange(c.id);
+        }
+      } else if (domChange.action === 'delete' && domChange.outerHTML) {
+        const stillThere = document.querySelector(`[data-dm-id="${domChange.elementId}"]`);
+        if (!stillThere) {
+          const temp = document.createElement('div');
+          temp.innerHTML = domChange.outerHTML;
+          const restored = temp.firstElementChild as HTMLElement | null;
+          if (restored) {
+            let placed = false;
+            if (domChange.origin) {
+              let parent: HTMLElement | null = null;
+              const originParentId = (domChange.origin as any).parentId;
+              if (originParentId) {
+                parent = document.querySelector(`[data-dm-id="${originParentId}"]`) as HTMLElement | null;
+              }
+              if (!parent && domChange.origin.parentSelector) {
+                try { parent = document.querySelector(domChange.origin.parentSelector) as HTMLElement | null; } catch {}
+              }
+              if (parent) {
+                const idx = Math.min(domChange.origin.index, parent.children.length);
+                const before = parent.children[idx];
+                if (before) parent.insertBefore(restored, before);
+                else parent.appendChild(restored);
+                placed = true;
+              }
+            }
+            if (!placed) (document.body || document.documentElement).appendChild(restored);
+          }
+        }
+      }
+    } catch {}
+    removeDomChange(id);
+    return true;
+  }
+  const comments = await getPageComments();
+  if (comments.some(c => c.id === id)) {
+    await deleteComment(id);
+    syncCommentDeleted(id);
+    return true;
+  }
+  return false;
+}
 
 function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => void) {
   // Decline if a newer injection has superseded this instance (see the
@@ -1288,31 +1521,25 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
 
     // New: Select parent of current element
     case 'SELECT_PARENT': {
-      const sid = getSelectedElementId();
-      if (sid) {
-        const current = getElementById(sid);
-        if (current?.parentElement && current.parentElement !== document.documentElement && current.parentElement !== document.body.parentElement) {
-          const parent = current.parentElement;
-          const info = selectAndNotify(parent);
-          const guides = getLayoutGuidesFor(info.id);
-          sendResponse({ payload: { ...info, element: undefined, layoutGuides: guides } });
-        } else sendResponse({ error: 'No parent available' });
-      } else sendResponse({ error: 'No element selected' });
+      const info = selectParentElement();
+      if (info) {
+        const guides = getLayoutGuidesFor(info.id);
+        sendResponse({ payload: { ...info, element: undefined, layoutGuides: guides } });
+      } else {
+        sendResponse({ error: getSelectedElementId() ? 'No parent available' : 'No element selected' });
+      }
       break;
     }
 
     // New: Select first child of current element
     case 'SELECT_CHILD': {
-      const sid = getSelectedElementId();
-      if (sid) {
-        const current = getElementById(sid);
-        const firstChild = current?.children?.[0] as HTMLElement | undefined;
-        if (firstChild) {
-          const info = selectAndNotify(firstChild);
-          const guides = getLayoutGuidesFor(info.id);
-          sendResponse({ payload: { ...info, element: undefined, layoutGuides: guides } });
-        } else sendResponse({ error: 'No child elements' });
-      } else sendResponse({ error: 'No element selected' });
+      const info = selectChildElement();
+      if (info) {
+        const guides = getLayoutGuidesFor(info.id);
+        sendResponse({ payload: { ...info, element: undefined, layoutGuides: guides } });
+      } else {
+        sendResponse({ error: getSelectedElementId() ? 'No child elements' : 'No element selected' });
+      }
       break;
     }
 
@@ -1546,101 +1773,11 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
 
     // New: Remove/revert a specific change
     case 'REMOVE_CHANGE': {
-      if (msg.changeId?.startsWith('comment-')) {
-        const commentId = msg.changeId.replace('comment-', '');
-        deleteComment(commentId).then(async () => { syncCommentDeleted(commentId); const p = await getChangesPayload(); sendResponse({ ok: true, ...p }); }).catch(error => sendResponse({ ok: false, error: String(error) }));
-        return true;
-      }
-      const styleChange = getStyleChanges().find(c => c.id === msg.changeId);
-      if (styleChange) {
-        const el = getElementById(styleChange.elementId);
-        if (el) (el.style as any)[styleChange.property] = styleChange.oldValue;
-        removeStyleChange(msg.changeId);
-      } else {
-        const textChange = getTextChanges().find(c => c.id === msg.changeId);
-        if (textChange) {
-          const el = getElementById(textChange.elementId);
-          if (el) {
-            if (textChange.attributeName) {
-              if (textChange.oldText) el.setAttribute(textChange.attributeName, textChange.oldText); else el.removeAttribute(textChange.attributeName);
-            } else if (textChange.isHtml) el.innerHTML = textChange.oldText;
-            else el.textContent = textChange.oldText;
-          }
-          removeTextChange(msg.changeId);
-        } else {
-          // DOM change — actually reverse the action when possible.
-          // Mirrors `revertAllPageMutations`'s per-action logic so a
-          // single-row revert behaves identically to Clear All for that
-          // change, including the belt-and-braces sweeps that catch
-          // stale elementMap entries and React data-dm-id strips.
-          const domChange = getDomChanges().find(c => c.id === msg.changeId);
-          if (domChange) {
-            try {
-              if (domChange.action === 'duplicate' || domChange.action === 'insert') {
-                // Primary: id lookup. Fallback: position-based selector.
-                const el = getElementById(domChange.elementId) ||
-                  (domChange.selector ? document.querySelector(domChange.selector) as HTMLElement | null : null);
-                if (el) el.remove();
-                // Belt-and-braces: any other element bearing this dm-id
-                // (elementMap drift) and the dm-clone-<id> marker class
-                // (survives a React strip of data-dm-id).
-                document.querySelectorAll(`[data-dm-id="${domChange.elementId}"]`).forEach(n => n.remove());
-                document.querySelectorAll(`.dm-clone-${domChange.elementId}`).forEach(n => n.remove());
-                // Cascade: a duplicate/insert that's being reverted no
-                // longer exists on the page, so any style/text/move/
-                // delete records pointing at the same elementId are
-                // orphans. Drop them so the Changes tab doesn't keep
-                // showing stale rows the user can't act on.
-                for (const c of getStyleChanges()) {
-                  if (c.elementId === domChange.elementId) removeStyleChange(c.id);
-                }
-                for (const c of getTextChanges()) {
-                  if (c.elementId === domChange.elementId) removeTextChange(c.id);
-                }
-                for (const c of getDomChanges()) {
-                  if (c.id !== domChange.id && c.elementId === domChange.elementId) {
-                    removeDomChange(c.id);
-                  }
-                }
-              } else if (domChange.action === 'delete' && domChange.outerHTML) {
-                // Use data-dm-id (stable) for the still-there check.
-                // The saved selector is position-based and can match the
-                // sibling that slid into the deleted element's slot.
-                const stillThere = document.querySelector(`[data-dm-id="${domChange.elementId}"]`);
-                if (!stillThere) {
-                  const temp = document.createElement('div');
-                  temp.innerHTML = domChange.outerHTML;
-                  const restored = temp.firstElementChild as HTMLElement | null;
-                  if (restored) {
-                    let placed = false;
-                    if (domChange.origin) {
-                      let parent: HTMLElement | null = null;
-                      const originParentId = (domChange.origin as any).parentId;
-                      if (originParentId) {
-                        parent = document.querySelector(`[data-dm-id="${originParentId}"]`) as HTMLElement | null;
-                      }
-                      if (!parent && domChange.origin.parentSelector) {
-                        try { parent = document.querySelector(domChange.origin.parentSelector) as HTMLElement | null; } catch {}
-                      }
-                      if (parent) {
-                        const idx = Math.min(domChange.origin.index, parent.children.length);
-                        const before = parent.children[idx];
-                        if (before) parent.insertBefore(restored, before);
-                        else parent.appendChild(restored);
-                        placed = true;
-                      }
-                    }
-                    if (!placed) (document.body || document.documentElement).appendChild(restored);
-                  }
-                }
-              }
-              // 'move' has no original-position info — record removal only
-            } catch {}
-            removeDomChange(msg.changeId);
-          }
-        }
-      }
-      getChangesPayload().then(p => sendResponse({ ok: true, ...p })).catch(error => sendResponse({ ok: false, error: String(error) })); return true;
+      removeSingleChangeById(String(msg.changeId || ''))
+        .then(() => getChangesPayload())
+        .then(p => sendResponse({ ok: true, ...p }))
+        .catch(error => sendResponse({ ok: false, error: String(error) }));
+      return true;
     }
 
     case 'SET_TEXT': {
@@ -1962,19 +2099,7 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
         case 'copy': if (sid) copyElement(sid); break;
         case 'paste': if (sid) { const nid = pasteElement(sid); if (nid) { setSelectedElementId(nid); const el = getElementById(nid); if (el) { showSelect(el); newInfo = buildElementInfo(el); } } } break;
         case 'duplicate': if (sid) {
-          const nid = duplicateElement(sid);
-          if (nid) {
-            const dupEl = getElementById(nid);
-            if (dupEl) {
-              showSelect(dupEl); newInfo = buildElementInfo(dupEl);
-              setSelectedElementId(nid);
-              const dupParentId = dupEl.parentElement ? getOrAssignId(dupEl.parentElement as HTMLElement) : '';
-              const dupNextId = dupEl.nextElementSibling ? getOrAssignId(dupEl.nextElementSibling as HTMLElement) : null;
-              undoStack.push({ kind: 'dom', action: 'duplicate', elementId: nid, html: dupEl.outerHTML, parentId: dupParentId, nextSiblingId: dupNextId });
-              redoStack.length = 0;
-              // Note: recordDomChange is already called inside duplicateElement() — don't double-record
-            }
-          }
+          newInfo = duplicateSelectedElement(sid);
         } break;
         case 'delete': {
           const ids = (requestedIds.length > 0 ? requestedIds : [msg.elementId || sid])
@@ -2003,6 +2128,21 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     }
     case 'CLEAR_SITE_CHANGES':
     case 'CLEAR_CHANGES': {
+      const rawIds = msg.type === 'CLEAR_CHANGES' ? (msg.ids ?? msg.payload?.ids) : undefined;
+      const ids = Array.isArray(rawIds)
+        ? rawIds.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+        : [];
+      if (ids.length > 0) {
+        (async () => {
+          let count = 0;
+          for (const id of ids) {
+            if (await removeSingleChangeById(id)) count++;
+          }
+          const payload = await getChangesPayload();
+          return { count, ...payload };
+        })().then(p => sendResponse({ ok: true, ...p }), error => sendResponse({ ok: false, error: String(error) }));
+        return true;
+      }
       performSiteClear().then(() => {
         const url = getActiveRouteUrl();
         const routeKey = routeIdentity(url).routeKey;
@@ -2078,11 +2218,10 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     }
 
     case 'CONSOLIDATE_DETECTED': {
-      // Replace every on-page occurrence of msg.rawValue (in the relevant
-      // computed-style properties for the given scale) with var(--name).
-      // Each replacement is a style change; all share one groupId so the
-      // Changes tab shows it as a single collapsed row, revertable via
-      // the existing subgroup-revert button.
+      // Replace every on-page viewport occurrence of msg.rawValue (plus any
+      // elements previously consolidated from that same rawValue) with var(--name).
+      // All entries share one groupId + groupKind: 'consolidate' so the Changes
+      // tab and MCP payload surface it as a design system-level adoption change.
       const PROPS_BY_SCALE: Record<string, string[]> = {
         spacing: ['paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
                   'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
@@ -2094,6 +2233,7 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
       };
       const scale: string = msg.scale || '';
       const props: string[] = PROPS_BY_SCALE[scale] || [];
+      const propSet = new Set(props);
       const rawValue: string = msg.rawValue || '';
       const cssVar: string = msg.cssVar || '';
       if (!props.length || !rawValue || !cssVar) {
@@ -2102,26 +2242,73 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
       }
       const groupId = `consolidate-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const groupLabel = `Consolidate ${rawValue} → var(${cssVar})`;
-      let touched = 0;
       const replacement = `var(${cssVar})`;
-      for (const el of Array.from(document.querySelectorAll<HTMLElement>('[data-dm-id]'))) {
+      const targetN = parseFloat(rawValue);
+      const matchesScaleVal = (v: string | undefined): boolean => {
+        if (!v) return false;
+        if (v === rawValue) return true;
+        if (scale === 'shadow' || !isFinite(targetN)) return false;
+        const n = parseFloat(v);
+        return isFinite(n) && Math.abs(n - targetN) < 0.5;
+      };
+
+      const seenPair = new Set<string>();
+      const targets: Array<{ el: HTMLElement; prop: string; oldVal: string }> = [];
+
+      // 1. Re-target any elements already consolidated from `rawValue` so
+      //    picking a different token from the Detected dropdown updates them.
+      for (const sc of getStyleChanges()) {
+        if (sc.groupKind !== 'consolidate' || !propSet.has(sc.property)) continue;
+        if (!matchesScaleVal(sc.oldValue)) continue;
+        const el = getElementById(sc.elementId);
+        if (!el) continue;
+        const pairKey = sc.elementId + '\0' + sc.property;
+        if (seenPair.has(pairKey)) continue;
+        seenPair.add(pairKey);
+        targets.push({ el, prop: sc.property, oldVal: sc.newValue || sc.oldValue });
+      }
+
+      // 2. Walk viewport-visible elements matching detectScales() so untagged
+      //    DOM nodes are included too (calling getOrAssignId only on matches).
+      const all = document.querySelectorAll<HTMLElement>('*');
+      let walked = 0;
+      for (let i = 0; i < all.length && walked < 4000; i++) {
+        const el = all[i];
+        if (!isViewportPageElement(el)) continue;
+        walked++;
         const cs = getComputedStyle(el);
-        const id = el.getAttribute('data-dm-id');
-        if (!id) continue;
         for (const p of props) {
           const v = (cs as any)[p] as string | undefined;
-          if (v === rawValue) {
-            const beforeValue = v;
-            const change = applyStyleChange(id, p, replacement, undefined,
-              { groupId, groupKind: 'consolidate', groupLabel });
-            if (change) {
-              undoStack.push({ kind: 'style', elementId: id, property: p, oldValue: beforeValue, newValue: replacement, changeId: change.id });
-              touched++;
-            }
-          }
+          if (!matchesScaleVal(v)) continue;
+          const kebab = p.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+          const authored = authoredTokenValueFor(el, kebab);
+          if (authored === replacement) continue;
+          if (authored && authored.startsWith('var(')) continue;
+          const id = getOrAssignId(el);
+          const pairKey = id + '\0' + p;
+          if (seenPair.has(pairKey)) continue;
+          seenPair.add(pairKey);
+          targets.push({ el, prop: p, oldVal: v! });
         }
       }
+
+      let touched = 0;
+      for (const t of targets) {
+        const id = getOrAssignId(t.el);
+        if (t.oldVal === replacement) continue;
+        const change = applyStyleChange(id, t.prop, replacement, undefined,
+          { groupId, groupKind: 'consolidate', groupLabel });
+        if (change) {
+          undoStack.push({ kind: 'style', elementId: id, property: t.prop, oldValue: t.oldVal, newValue: replacement, changeId: change.id });
+          touched++;
+        }
+      }
+      if (touched === 0) {
+        sendResponse({ ok: false, touched: 0 });
+        break;
+      }
       redoStack.length = 0;
+      syncAllChanges();
       getChangesPayload().then(p => sendResponse({
         ok: true, touched, groupId, ...p,
         undoCount: undoStack.length, redoCount: redoStack.length,
@@ -2290,13 +2477,33 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
       const el = getElementById(sid);
       if (!el) { sendResponse({ media: null }); break; }
       const tag = el.tagName.toLowerCase();
+      const rasterToPngDataUrl = (source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement, w: number, h: number): string | undefined => {
+        if (!w || !h) return undefined;
+        try {
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          if (!ctx) return undefined;
+          ctx.drawImage(source, 0, 0, w, h);
+          return c.toDataURL('image/png');
+        } catch {
+          return undefined;
+        }
+      };
       let media: any = null;
       if (tag === 'img') {
         const img = el as HTMLImageElement;
-        media = { kind: 'image', src: img.src, alt: img.alt, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight, filename: (img.src.split('/').pop() || 'image').split('?')[0] };
+        const w = img.naturalWidth || Math.round(img.width) || 0;
+        const h = img.naturalHeight || Math.round(img.height) || 0;
+        const clipboardDataUrl = rasterToPngDataUrl(img, w, h);
+        media = { kind: 'image', src: img.src, alt: img.alt, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight, filename: (img.src.split('/').pop() || 'image').split('?')[0], ...(clipboardDataUrl ? { clipboardDataUrl } : {}) };
       } else if (tag === 'video') {
         const v = el as HTMLVideoElement;
-        media = { kind: 'video', src: v.currentSrc || v.src, poster: v.poster, filename: ((v.currentSrc || v.src).split('/').pop() || 'video').split('?')[0] };
+        const w = v.videoWidth || Math.round(v.clientWidth) || 0;
+        const h = v.videoHeight || Math.round(v.clientHeight) || 0;
+        const clipboardDataUrl = rasterToPngDataUrl(v, w, h);
+        media = { kind: 'video', src: v.currentSrc || v.src, poster: v.poster, ...(w && h ? { naturalWidth: w, naturalHeight: h } : {}), filename: ((v.currentSrc || v.src).split('/').pop() || 'video').split('?')[0], ...(clipboardDataUrl ? { clipboardDataUrl } : {}) };
       } else if (tag === 'audio') {
         const a = el as HTMLAudioElement;
         media = { kind: 'audio', src: a.currentSrc || a.src, filename: ((a.currentSrc || a.src).split('/').pop() || 'audio').split('?')[0] };
@@ -2313,13 +2520,15 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
         const c = el as HTMLCanvasElement;
         try {
           const dataUrl = c.toDataURL('image/png');
-          media = { kind: 'image', src: dataUrl, naturalWidth: c.width, naturalHeight: c.height, filename: 'canvas.png' };
+          media = { kind: 'image', src: dataUrl, clipboardDataUrl: dataUrl, naturalWidth: c.width, naturalHeight: c.height, filename: 'canvas.png' };
         } catch { media = null; }
       } else if (tag === 'source' || tag === 'picture') {
         const inner = el.querySelector('img, video, source');
         if (inner) {
           const src = (inner as any).src || (inner as any).srcset?.split(',')[0]?.trim().split(' ')[0] || '';
-          if (src) media = { kind: 'image', src, filename: (src.split('/').pop() || 'image').split('?')[0] };
+          const innerImg = inner.tagName.toLowerCase() === 'img' ? (inner as HTMLImageElement) : null;
+          const clipboardDataUrl = innerImg ? rasterToPngDataUrl(innerImg, innerImg.naturalWidth || innerImg.width || 0, innerImg.naturalHeight || innerImg.height || 0) : undefined;
+          if (src) media = { kind: 'image', src, filename: (src.split('/').pop() || 'image').split('?')[0], ...(clipboardDataUrl ? { clipboardDataUrl } : {}) };
         }
       } else {
         // Check for background-image
@@ -2335,7 +2544,8 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
           const url = URL.createObjectURL(blob);
           media = { kind: 'svg', src: url, markup: svgMarkup, filename: 'icon.svg', isObjectUrl: true, bytes: blob.size };
         } else if (innerImg && !media) {
-          media = { kind: 'image', src: innerImg.src, alt: innerImg.alt, filename: (innerImg.src.split('/').pop() || 'image').split('?')[0] };
+          const clipboardDataUrl = rasterToPngDataUrl(innerImg, innerImg.naturalWidth || innerImg.width || 0, innerImg.naturalHeight || innerImg.height || 0);
+          media = { kind: 'image', src: innerImg.src, alt: innerImg.alt, filename: (innerImg.src.split('/').pop() || 'image').split('?')[0], ...(clipboardDataUrl ? { clipboardDataUrl } : {}) };
         }
       }
       // Resolve transferred bytes if we don't already have it. Prefer
@@ -2641,41 +2851,9 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     }
 
     case 'TOGGLE_VISIBILITY': {
-      const el = getElementById(msg.elementId);
-      if (el) {
-        // Three-way state on the element:
-        //   1. We've previously injected `display: none` via Design Mode.
-        //      → drop our rule; element returns to its author cascade.
-        //   2. The element is hidden by something else (author / user CSS).
-        //      → push our own `display: revert` so it falls back through the
-        //      cascade to the user-agent default. Just clearing our rule
-        //      wouldn't help — there isn't one yet.
-        //   3. The element is visible right now.
-        //      → inject `display: none` to hide it.
-        const ours = getStyleChanges().find(c => c.elementId === msg.elementId && c.property === 'display');
-        const computedHidden = window.getComputedStyle(el).display === 'none';
-        undoStack.push({ kind: 'visibility', elementId: msg.elementId, wasHidden: computedHidden, oldDisplay: '' });
-        redoStack.length = 0;
-        if (ours && ours.newValue === 'none') {
-          // Our own override is hiding it — pull our rule out cleanly. The
-          // resulting StyleChange entry is dropped (no row), so no group
-          // tag needed.
-          applyStyleChange(msg.elementId, 'display', '');
-        } else if (computedHidden) {
-          // Now showing the element by reverting cascade. Tag the row as
-          // a SHOW gesture so the Changes tab labels it sensibly.
-          applyStyleChange(msg.elementId, 'display', 'revert', undefined, {
-            groupKind: 'visibility', groupLabel: 'Shown',
-          });
-        } else {
-          applyStyleChange(msg.elementId, 'display', 'none', undefined, {
-            groupKind: 'visibility', groupLabel: 'Hidden',
-          });
-        }
-      }
+      if (typeof msg.elementId === 'string') toggleElementVisibility(msg.elementId);
       getChangesPayload().then(p => sendResponse({ ok: true, ...p, undoCount: undoStack.length, redoCount: redoStack.length })).catch(error => sendResponse({ ok: false, error: String(error) }));
       return true;
-      break;
     }
 
     case 'REORDER_LAYER': {

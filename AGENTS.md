@@ -22,8 +22,11 @@ Run `npm run release:preflight` before `npm run verify`. After the
 tagged release's npm and store jobs (or a manual fallback publish)
 finish, run `npm run release:postcheck` (add `-- --tarball <path>` to
 confirm the registry shasum). It retries a stale npm `latest` tag and
-confirms the Chrome and Firefox jobs submitted this version. Detail
-is in RELEASING.md.
+confirms the Chrome and Firefox jobs submitted this version. Report
+release readiness as `Gate | Status | Evidence | Next action` (failed
+checks stay open; unavailable native checks are `BLOCKED`, never
+simulated; each commit/push/merge/tag/publish requires explicit
+approval). Full rules are in [RELEASING.md](RELEASING.md#release-evidence--reporting-contract).
 
 After preflight and `npm run verify` are green on the commit you intend to ship:
 

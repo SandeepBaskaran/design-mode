@@ -2,14 +2,15 @@
 
 ## Local configuration
 
-The authorised destination is PostHog project **629592**, for the extension only,
-not the website. The numeric project ID is not an ingestion token. No token is
-committed. An unconfigured build makes **zero analytics network requests**. A
-configured release build is **on by default**: it sends the events below with no
-separate opt-in and no Settings switch, as `PRIVACY.md` states. On Firefox the
-browser's own data-collection permission still decides whether anything is sent
-(see "Disclosure and native Firefox permission"). No personal API key, SDK or new
-dependency is required.
+The authorised destination is PostHog project **629592** (shared by configured
+extension builds and instrumented MCP servers, not the marketing website). The
+numeric project ID is not an ingestion token. No token is committed. An
+unconfigured build makes **zero analytics network requests**. A configured
+release build is **on by default**: it sends the events below with no separate
+opt-in and no Settings switch, as `PRIVACY.md` states. On Firefox the browser's
+own data-collection permission still decides whether anything is sent (see
+"Disclosure and native Firefox permission"). No personal API key or SDK is added
+to the extension bundle.
 
 For a reproducible configured build, create the ignored file
 `packages/extension/.env.analytics.local` with these assignments (replace the
@@ -309,12 +310,26 @@ panel. Headful Chrome for Testing is required on macOS when headless extensions
 do not start. Native grant dialogs and packaged store-install UX still need manual
 review before activation.
 
-## Future CLI/MCP scope
+## MCP server analytics
 
-No CLI or server telemetry is activated here. Reuse the bounded feature/outcome
-vocabulary in a future separately approved integration, with its own disclosure
-and a `cli`/`mcp` surface. Do not reuse MCP bearer tokens as identity, correlate
-clients, or instrument tool payloads.
+`packages/mcp-cloud` and `packages/mcp-local` use `@posthog/mcp` and
+`posthog-node` targeting `https://us.i.posthog.com` (project `629592`) when
+`POSTHOG_PROJECT_TOKEN` is set in the runtime environment:
+
+- **`mcp-cloud`** (`api/mcp.ts`): captures `$mcp_initialize`, `$mcp_tools_list`,
+  and `$mcp_tool_call` with `distinctId: row.tenantId` and latency (`durationMs`),
+  calling `await posthog.flush()` before returning every serverless `Response`.
+- **`mcp-local`** (`src/analytics.ts`, `src/mcp-server.ts`): **env opt-in only** —
+  disabled unless `POSTHOG_PROJECT_TOKEN` is set in the user's environment. Logs
+  diagnostics strictly to `stderr` and calls `await posthog.shutdown()` on
+  `SIGINT`, `SIGTERM`, and stdin EOF.
+- **Scrubbing**: both servers strip `$mcp_parameters`, `$mcp_response`, and
+  `$mcp_error_message` and drop `$exception` events in `beforeSend`, so
+  selectors, CSS/DOM/text edits, comments, screenshots, tokens, and runtime error
+  text are never uploaded. CLI (`packages/mcp-local/src/agent-cli.ts`) emits no
+  analytics.
+
+In extension schema 6, optional `section` (`position | layout | appearance | typography | fill | stroke | effects | motion | layout_guide`), `motion_trigger` (`hover | press | focus | appear | loop | scroll`), and bounded feature events (`dm_preset`, `dm_layout_guide`, `dm_preview_original`, `dm_batch_apply`, `dm_motion_preview`) extend coverage without changing existing event or property meanings; alignment properties (`align-items`, `justify-content`, `justify-items`) and synthetic UI properties (`__opacity_pct`, `__effect_overlay`, `__effect_hidden`, `__motion_*`) normalize cleanly instead of reporting `prop: null`.
 
 ## Official sources checked
 

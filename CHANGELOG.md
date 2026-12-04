@@ -8,6 +8,33 @@ versions use [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [3.3.0] — 2026-12-03
+
+### Added
+
+- Searchable one-click inline design-token switcher (`◆` / `◇` badges) across Color, Fill, Stroke, Typography, Spacing, and Radius fields with direct `Edit` and `Detach` header actions.
+- Conflict-free `Alt+Shift+*` shortcuts, `Alt+1/2/3` panel tabs, `Alt+↑/↓` parent/child navigation, `Alt+Shift+V` duplicate, `Alt+Shift+H` hide/show, `Alt+Shift+T` Design System, and `Alt+Shift+O` Preview Original.
+- Instant icon hover tooltips showing action labels with platform-aware Lucide keycap icons (`delete`, `command`, `option`, `arrow-big-up`).
+- Selective `clear_changes(ids?)` MCP tool support so connected agents can mark off and clear only addressed changes.
+- Scrubbed PostHog MCP tool/session telemetry for `mcp-cloud` and opt-in `mcp-local` servers.
+
+### Changed
+
+- Simplified browser-level extension commands to a single `_execute_action` shortcut (`Alt+D` default on Chrome/Firefox; `Option+Command+I` on Safari Web Inspector) with accurate per-browser shortcut parity.
+- Replaced multi-paragraph local-file access, sandboxed iframe, and touch hover guide notices with compact visual cards, and formatted the empty Changes notice into two balanced 2-line paragraphs.
+- Updated Changes panel filter labels, section reset indicators, and sentence-cased `Copy as prompt` / `Send to agent` actions.
+- Hovering `W`, `H`, `Min W`, `Min H`, `Max W`, `Max H`, `Col gap`, `Row gap`, `Corner radius`, `Margin`, `Padding`, `Line height`, `Letter spacing`, and Position offset fields now surfaces computed pixel values on hover instead of a permanent second line, and resolves `calc(...)` / `var(...)` formulas to their calculated values with 2-decimal precision.
+- Compacted the `Icon` section into a single `library · name` row, placed `Copy` (copying the actual asset data to the clipboard) and `Download` side by side across all `Media` types, and added a sticky bulk-action bar with contextual `Show`/`Hide` and `Clear selection` in `Layers`.
+
+### Fixed
+
+- Pressing `Esc` during Region Annotate reliably cancels from both side-panel and page focus.
+- Fixed `Delete` / Mac `Backspace`, `Cmd/Ctrl+Z`, and `Cmd/Ctrl+Shift+Z` / `Ctrl+Y` handling across the page and panel controls including sliders, checkboxes, and selects.
+- Fixed Inspect lockups on `dm-` IDs, SVG/exotic DOM nodes, post-drag click suppression, and clean SPA routes.
+- Fixed Solid Fill (`__fill_color__`) and Stroke (`__stroke_color__`) inline token dropdown binding and visibility.
+- Fixed the `Motion` section count badge remaining visible after clearing all motion triggers/properties, and contained long token names and aliases with ellipsis truncation across the Design System panel.
+- Fixed the website footer "Connect your agent" link to route to `/mcp`.
+
 ### Internal
 
 - Merging to `main` runs Release. It publishes only when that push changes root `package.json` to a version newer than the latest `v*` tag and `v<version>` does not already exist. A merge that leaves the version unchanged, including Dependabot and documentation merges, ends without tagging or publishing. If that tag already exists and has no GitHub Release, the merge only says to run Release manually; the manual run publishes the tag's commit and does not move the tag. The GitHub Release is aimed at that commit's SHA, because the Releases API rejects an annotated tag name. `npm run release:postcheck` finds that run from the `design-mode-release v<version>` line, including a manual run and a version-bump push to `main`. A tag that already has a GitHub Release is left alone. Actions → Release → Run workflow on `main`, and a `v*` tag pushed by hand, remain fallbacks. npm trusted publishing stays on `release.yml`; delete a `release-tag.yml` publisher if one was added. Pull-request extension zips are built by CI as `extension-pr-<number>`.

@@ -26,9 +26,21 @@ Pin the extension, open a page, and click the toolbar icon. Chrome opens the lau
 
 ## Quick start
 
-1. Install the extension and open it on a page you can script, such as your dev server.
-2. Select an element, make the change, and check the Changes tab.
+1. Install the extension and open it on a page you can script, such as your dev server (`Alt+D` / `⌥D` on Chrome & Firefox, customizable in browser shortcuts; `⌥⌘I` on Safari Web Inspector).
+2. Select an element, make changes (or bind a design token directly via `◆`/`◇`), and check the Changes tab.
 3. Copy as Prompt, or connect an agent from [the MCP page](https://designmode.app/mcp), then review the source diff.
+
+## Keyboard shortcuts
+
+| Action | Shortcut | Action | Shortcut |
+| :--- | :--- | :--- | :--- |
+| Toggle Design Mode | `Alt+D` (browser) | Layers / Design / Changes | `Alt+1` / `Alt+2` / `Alt+3` |
+| Toggle Inspect | `Alt+Shift+I` | Parent / Child element | `Alt+↑` / `Alt+↓` |
+| Comment / Region | `Alt+Shift+C` / `R` | Duplicate / Hide / Delete | `Alt+Shift+V` / `H` / `Del` |
+| Undo / Redo | `Cmd/Ctrl+Z` / `Shift+Z` | Design System / Preview Original | `Alt+Shift+T` / `O` |
+| Pause Motion / Screenshot / CSS | `Alt+Shift+P` / `S` / `X` | Deselect / Cancel | `Esc` |
+
+Full reference & platform notes: [Keyboard shortcuts](https://designmode.app/blog/keyboard-shortcuts).
 
 ## Go deeper
 

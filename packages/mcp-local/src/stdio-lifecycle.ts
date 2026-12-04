@@ -9,6 +9,7 @@ export interface ProcessShutdown {
 
 export function createProcessShutdown(options: {
   getBridge: () => Closable | null | undefined;
+  onShutdown?: () => Promise<void> | void;
   exit: (code: number) => void;
   graceMs?: number;
 }): ProcessShutdown {
@@ -21,9 +22,10 @@ export function createProcessShutdown(options: {
     shutdown: async (code = 0) => {
       if (shuttingDown) return;
       shuttingDown = true;
-      const closed = Promise.resolve()
-        .then(() => options.getBridge()?.close())
-        .catch(() => undefined);
+      const closed = Promise.allSettled([
+        Promise.resolve().then(() => options.getBridge()?.close()),
+        Promise.resolve().then(() => options.onShutdown?.()),
+      ]);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         // Keep shutdown alive even when cleanup leaves no other event-loop handles.

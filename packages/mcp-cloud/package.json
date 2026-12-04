@@ -1,6 +1,6 @@
 {
   "name": "@design-mode/mcp-cloud",
-  "version": "3.2.2",
+  "version": "3.3.0",
   "private": true,
   "type": "module",
   "description": "Hosted multi-tenant MCP server for Design Mode — deploys to Vercel, relays between coding agents and the browser extension via Upstash Redis Streams.",
@@ -13,6 +13,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@posthog/mcp": "^1.10.0",
+    "posthog-node": "^6.3.0",
     "redis": "^4.7.0",
     "zod": "3.25.76"
   },

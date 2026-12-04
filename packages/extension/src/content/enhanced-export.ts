@@ -273,7 +273,39 @@ export function exportMarkdown(pageComments: CommentData[] = []): string {
     if (d.action === 'move') moveTimestamps.set(d.elementId, d.timestamp);
   }
   const styleByElement = new Map<string, typeof styleChanges>();
+  const consolGroups = new Map<string, { label: string; oldVal: string; newVal: string; props: Set<string>; selectors: Set<string>; count: number }>();
   for (const c of styleChanges) {
+    if (c.groupKind !== 'consolidate' || !c.groupId) continue;
+    let entry = consolGroups.get(c.groupId);
+    if (!entry) {
+      entry = {
+        label: c.groupLabel || `Consolidate ${c.oldValue} → ${c.newValue}`,
+        oldVal: c.oldValue,
+        newVal: c.newValue,
+        props: new Set(),
+        selectors: new Set(),
+        count: 0,
+      };
+      consolGroups.set(c.groupId, entry);
+    }
+    entry.props.add(camelToKebab(c.property));
+    const ctx = ensureCtx(c.elementId, c.selector);
+    entry.selectors.add(ctx.smartLabel);
+    entry.count++;
+  }
+  if (consolGroups.size > 0) {
+    lines.push('');
+    lines.push('## Design system consolidations');
+    for (const g of consolGroups.values()) {
+      const props = Array.from(g.props).slice(0, 4).join(', ');
+      const sels = Array.from(g.selectors).slice(0, 5).join(', ');
+      const more = g.selectors.size > 5 ? `, +${g.selectors.size - 5} more` : '';
+      lines.push(`- Replace hardcoded \`${g.oldVal}\` (${props}) across ${g.count} occurrence${g.count === 1 ? '' : 's'} with \`${g.newVal}\` (${sels}${more}) — update shared component/stylesheet definitions to adopt this design token.`);
+    }
+  }
+
+  for (const c of styleChanges) {
+    if (c.groupKind === 'consolidate') continue;
     const moveT = moveTimestamps.get(c.elementId);
     const key = moveT !== undefined && c.timestamp > moveT ? c.elementId + ' post-move' : c.elementId;
     if (!styleByElement.has(key)) styleByElement.set(key, []);

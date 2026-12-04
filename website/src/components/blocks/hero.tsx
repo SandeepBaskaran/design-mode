@@ -18,9 +18,9 @@ const features = [
     icon: MousePointer2,
   },
   {
-    title: "Layout, type, colour",
+    title: "Layout, type, colour & tokens",
     description:
-      "A full design surface in the side panel — not a devtools fork.",
+      "A full design surface in the side panel with inline design-token switching and keyboard-first editing — not a devtools fork.",
     icon: Palette,
   },
   {

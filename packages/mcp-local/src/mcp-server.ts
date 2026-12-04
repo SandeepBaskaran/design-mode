@@ -1,9 +1,20 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { PostHog } from '@posthog/mcp';
 import { z } from 'zod';
+import { instrumentLocalServer } from './analytics.js';
 import { executeLocalTool, type ToolDispatch } from './tools.js';
 
-export function createMcpServer(dispatch: ToolDispatch = executeLocalTool): McpServer {
-  const server = new McpServer({ name: 'design-mode', version: '3.2.2' });
+export interface CreateMcpServerOptions {
+  posthog?: PostHog | null;
+  logger?: (message: string) => void;
+}
+
+export function createMcpServer(
+  dispatch: ToolDispatch = executeLocalTool,
+  options?: CreateMcpServerOptions,
+): McpServer {
+  const server = new McpServer({ name: 'design-mode', version: '3.3.0' });
+  instrumentLocalServer(server, options?.posthog, options?.logger);
 
   server.tool(
     'get_changes',
@@ -35,8 +46,11 @@ export function createMcpServer(dispatch: ToolDispatch = executeLocalTool): McpS
 
   server.tool(
     'clear_changes',
-    'Clear all tracked changes and comments for the current session — server state AND the live page (edits revert, comment pins disappear).',
-    async () => dispatch('clear_changes')
+    'Clear tracked changes and comments for the current session — server state AND the live page (edits revert, comment pins disappear). Pass `ids` from get_changes (`items[].id`) to clear only those addressed items, or omit `ids` to clear everything.',
+    {
+      ids: z.array(z.string()).optional().describe('Optional change or comment ids from get_changes. Omit to clear all changes and comments.'),
+    },
+    async ({ ids }) => dispatch('clear_changes', ids && ids.length > 0 ? { ids } : {})
   );
 
   server.tool(

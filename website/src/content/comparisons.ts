@@ -656,16 +656,28 @@ export const comparisons: Comparison[] = [
       "Stagewise's specific UX matches your team's mental model better.",
     ],
     table: baseFeatures({
-      editing: "Yes — developer-focused visual editing",
-      mcp: "Yes",
-      history: "Limited",
-      os: "Check current licence",
-      price: "Check current pricing",
-      export: "Partial",
+      editing: "Yes — developer-focused browser toolbar & IDE visual editing",
+      mcp: "IDE/agent orchestration harness built in",
+      history: "Workspace & agent session history",
+      os: "AGPL-3.0 (core repository on GitHub)",
+      price: "Free open-source core (BYOK / own coding plans); Enterprise tiers",
+      export: "Direct codebase edits via orchestrated agents",
       fit: "Developers using AI coding agents",
     }),
     honesty:
-      "Stagewise is genuinely good and was earlier to this space. If you're happy with it, stay with it. Design Mode's case is breadth: it covers personas (QA, PMs, content, design system maintenance) Stagewise doesn't centre.",
+      "Stagewise is genuinely good and was earlier to this space. If you're happy with it, stay with it. Design Mode's case is breadth and licensing: it is MIT-licensed, edits any scriptable page via Chrome/Firefox/Safari without replacing your IDE, and covers QA, PMs, content, and design-system workflows.",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Review of Stagewise's public GitHub repository metadata, AGPL-3.0 license file, and product homepage. The desktop IDE and orchestration harness were not installed locally or benchmarked end-to-end.",
+      sources: [
+        { label: "Stagewise product site", url: "https://stagewise.io" },
+        {
+          label: "Stagewise GitHub repository (AGPL-3.0)",
+          url: "https://github.com/stagewise-io/stagewise",
+        },
+      ],
+    },
     related: [
       "design-mode-vs-cursor-design-mode",
       "design-mode-vs-pls-fix",
@@ -752,13 +764,24 @@ export const comparisons: Comparison[] = [
         "Annotate only — comment pins + freeform rectangles, no live editing",
       mcp: "No — writes .moat/ task files via the File System Access API",
       history: "Task files (to do / doing / done) in the connected folder",
-      os: "Check current licence",
-      price: "Check current pricing",
+      os: "Public GitHub repository (check repo licence before redistribution)",
+      price: "Free extension installed unpacked from GitHub",
       export: "Markdown + JSON task files",
       fit: "Annotate-and-queue for AI coding agents",
     }),
     honesty:
       "Drawbridge is a clean, focused tool, and its no-server file handoff is genuinely simpler if you never run a companion: annotations land as git-friendly task files an agent reads on its own. The trade-off is the folder binding — it persists one project directory handle, which gets awkward when you're juggling parallel agents or worktrees, and it captures intent rather than letting you make the change. Design Mode deliberately skipped file handoff for exactly that reason and leans on a live MCP connection instead. If you want async, checked-in task files, Drawbridge fits; if you want to edit directly and close the loop live across many sessions, Design Mode does.",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Documentation review of the Drawbridge GitHub repository README and setup instructions (unpacked Chrome installation, File System Access folder connection, `.moat/` task files, and `/bridge` workflow). Not installed or runtime-tested.",
+      sources: [
+        {
+          label: "Drawbridge GitHub repository",
+          url: "https://github.com/breschio/drawbridge",
+        },
+      ],
+    },
     related: [
       "design-mode-vs-pls-fix",
       "design-mode-vs-stagewise",
@@ -792,16 +815,28 @@ export const comparisons: Comparison[] = [
       "Agentation's specific agent UX matches your team better.",
     ],
     table: baseFeatures({
-      editing: "Yes — agent-focused editing",
-      mcp: "Yes",
-      history: "Per-session",
-      os: "Check current licence",
-      price: "Check current pricing",
-      export: "Partial",
-      fit: "AI-coding-agent users",
+      editing: "Visual feedback toolbar (React localhost annotation & hierarchy capture)",
+      mcp: "Yes — local stdio MCP server (`npx -y agentation-mcp server`)",
+      history: "Per-session annotation queue with resolve status",
+      os: "Open-source npm package (`benjitaylor/agentation`)",
+      price: "Free package (`npm install agentation -D`)",
+      export: "Markdown feedback / MCP annotation queries",
+      fit: "React developers embedding feedback on localhost",
     }),
     honesty:
-      "We track Agentation's roadmap — it's a real competitor. Pick whichever fits your editing UX and licensing constraints.",
+      "Agentation is great when you can install a dev dependency directly into a React codebase and focus on annotating localhost builds. Design Mode runs as a standalone browser extension across Chrome, Firefox and Safari on any scriptable URL without touching app dependencies, and adds a full visual design surface (inline ◆/◇ tokens, typography, layout, effects, motion).",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Documentation review of Agentation's official site and GitHub repository (`benjitaylor/agentation`), including setup commands and `agentation-mcp` server workflow. Not installed into a sample app.",
+      sources: [
+        { label: "Agentation site", url: "https://agentation.com/" },
+        {
+          label: "Agentation GitHub repository",
+          url: "https://github.com/benjitaylor/agentation",
+        },
+      ],
+    },
     related: [
       "design-mode-vs-stagewise",
       "design-mode-vs-dialkit",
@@ -834,16 +869,28 @@ export const comparisons: Comparison[] = [
       "Dialkit's specific UX or integrations match your stack better.",
     ],
     table: baseFeatures({
-      editing: "Yes",
-      mcp: "No / Limited",
-      history: "Limited",
-      os: "Check current licence",
-      price: "Check current pricing",
-      export: "Limited",
-      fit: "Designers / developers editing in-browser",
+      editing: "In-app floating tuning UI generated from a config object (sliders, springs, colors)",
+      mcp: "No (exports/copies tuned parameter values back to code)",
+      history: "Current session parameter values",
+      os: "Open source (`joshpuckett/dialkit`)",
+      price: "Free open-source library",
+      export: "Copy/export tuned parameter values",
+      fit: "Developers wiring parameter dials into components (React, Vue, Svelte, Solid, Vanilla JS)",
     }),
     honesty:
-      "If you don't need AI agent handoff, Dialkit and Design Mode are both reasonable choices. If you do, Design Mode's three MCP modes are the deciding factor.",
+      "DialKit and Design Mode solve different moments: DialKit shines when you want custom spring/easing/parameter sliders embedded inside an app component you own; Design Mode works as a zero-integration browser extension on any rendered page with persistent Change History and MCP hand-off.",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Documentation review of dialkit.dev and the `joshpuckett/dialkit` GitHub repository covering adapters, floating parameter panels, and export flow. Library was not installed in a project.",
+      sources: [
+        { label: "DialKit documentation", url: "https://dialkit.dev" },
+        {
+          label: "DialKit GitHub repository",
+          url: "https://github.com/joshpuckett/dialkit",
+        },
+      ],
+    },
     related: [
       "design-mode-vs-agentation",
       "design-mode-vs-stagewise",
@@ -930,7 +977,16 @@ export const comparisons: Comparison[] = [
       fit: "Cursor power users",
     }),
     honesty:
-      "Cursor's mode is great for in-editor work. Design Mode is great when you want the canvas to be the actual rendered page. Many people use both.",
+      "Cursor's mode is great for in-editor work. Design Mode is great when you want the canvas to be the actual rendered page in Chrome, Firefox or Safari — or want your edits usable across Claude Code, Codex, Windsurf, and Cursor alike. Many people use both.",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Documentation review of Cursor's product documentation on its integrated browser visual editor / Design Mode (`Cmd+Shift+D`, multi-select, draw/voice prompts, and Apply diff workflow). Feature specifics reflect published Cursor documentation and were not independently benchmarked.",
+      sources: [
+        { label: "Cursor product site", url: "https://cursor.com/" },
+        { label: "Cursor documentation", url: "https://cursor.com/docs" },
+      ],
+    },
     related: [
       "design-mode-vs-stagewise",
       "design-mode-vs-chrome-devtools",
@@ -963,12 +1019,20 @@ export const comparisons: Comparison[] = [
       mcp: "No",
       history: "None",
       os: "Proprietary",
-      price: "Free",
-      export: "Copy CSS",
+      price: "Free core extension; paid Ultra tier for advanced inspection",
+      export: "Copy CSS & extract assets",
       fit: "Learning, inspecting",
     }),
     honesty:
       "Different tools for different tasks. CSSPeeper is a wonderful learning aid; Design Mode is a working surface.",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Documentation review of CSSPeeper's official site covering read-only inspection (colors, typography, assets) and free vs Ultra tier positioning. Extension was not benchmarked runtime-wide.",
+      sources: [
+        { label: "CSSPeeper official site", url: "https://csspeeper.com/" },
+      ],
+    },
     related: [
       "design-mode-vs-ui-inspector",
       "design-mode-vs-hover-inspector",
@@ -1040,15 +1104,23 @@ export const comparisons: Comparison[] = [
     ],
     table: baseFeatures({
       editing: "Figma → code generation",
-      mcp: "Figma plugin",
+      mcp: "Figma plugin / platform AI workflow",
       history: "Per-Figma file",
       os: "Proprietary",
-      price: "Paid tiers",
-      export: "Generated component code",
+      price: "Free tier + paid Pro/Team/Enterprise plans + AI credit packs",
+      export: "Generated component code (React, Vue, Tailwind, HTML)",
       fit: "Greenfield Figma workflows",
     }),
     honesty:
       "Different tools for different ends of the design-to-code spectrum. Many teams use both.",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Documentation review of Builder.io product and pricing documentation covering Visual Copilot Figma-to-code generation, free tier, paid plans, and AI credit blocks. Plugin was not run on a sample Figma file.",
+      sources: [
+        { label: "Builder.io official site", url: "https://www.builder.io/" },
+      ],
+    },
     related: [
       "design-mode-vs-locofy",
       "design-mode-vs-figma-dev-mode",
@@ -1080,16 +1152,24 @@ export const comparisons: Comparison[] = [
       "You design in Figma and need first-pass code output.",
     ],
     table: baseFeatures({
-      editing: "Figma → code generation",
-      mcp: "Figma plugin",
+      editing: "Figma / Adobe XD → code generation",
+      mcp: "Figma/XD plugin",
       history: "Per-Figma file",
       os: "Proprietary",
-      price: "Paid tiers",
-      export: "Generated component code",
+      price: "Free trial + credit/token-metered plans (Hobby, Pro, Enterprise)",
+      export: "Generated component code (React, Next.js, Vue, HTML/CSS)",
       fit: "Figma-first teams",
     }),
     honesty:
       "Both can coexist — Locofy for the first-pass component, Design Mode for the production-tuning loop.",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Documentation review of Locofy's official site covering Large Design Models (LDMs), Figma/XD code export, and token-based pricing tiers. Plugin output was not benchmarked.",
+      sources: [
+        { label: "Locofy official site", url: "https://www.locofy.ai/" },
+      ],
+    },
     related: [
       "design-mode-vs-builder-io-visual-copilot",
       "design-mode-vs-figma-dev-mode",
@@ -1125,16 +1205,31 @@ export const comparisons: Comparison[] = [
       "You need DevTools' Network / Performance / Application panels.",
     ],
     table: baseFeatures({
-      editing: "Type CSS rules manually; not persistent",
-      mcp: "No",
-      history: "Lost on reload",
+      editing: "Type CSS rules manually; not persistent across reloads by default",
+      mcp: "No built-in design hand-off MCP (developer debugging panel)",
+      history: "Changes drawer per session; cleared on reload without Local Overrides",
       os: "Open source (Chromium)",
       price: "Free, built-in",
-      export: "Copy CSS rules",
-      fit: "Developers debugging behaviour",
+      export: "Copy CSS rules / Changes diff",
+      fit: "Developers debugging behaviour and layout",
     }),
     honesty:
       "DevTools is irreplaceable. Design Mode lives on top of it — same browser, complementary surface. Most users keep both pinned.",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Review of Google Chrome Developers documentation for inspecting and editing CSS in DevTools (`Elements > Styles`, Computed pane, color picker, grid/flex overlays).",
+      sources: [
+        {
+          label: "View and change CSS | Chrome DevTools",
+          url: "https://developer.chrome.com/docs/devtools/css",
+        },
+        {
+          label: "CSS features reference | Chrome DevTools",
+          url: "https://developer.chrome.com/docs/devtools/css/reference/",
+        },
+      ],
+    },
     related: [
       "design-mode-vs-cursor-design-mode",
       "design-mode-vs-figma-dev-mode",
@@ -1170,15 +1265,24 @@ export const comparisons: Comparison[] = [
     ],
     table: baseFeatures({
       editing: "Read-only handoff of design file",
-      mcp: "No",
+      mcp: "Figma MCP server connects to Figma files, not live rendered DOM edits",
       history: "Figma version history",
       os: "Proprietary",
-      price: "Figma seat (Dev Mode tier)",
-      export: "Code snippets, measurements",
+      price: "Paid Dev/Full seat ($12–$35/dev/mo depending on plan); basic inspect on free Viewers",
+      export: "Code snippets, variables, measurements",
       fit: "Engineers reading a Figma spec",
     }),
     honesty:
       "Different tools, different stages. Most teams that use Figma Dev Mode will also benefit from Design Mode on the deployed side.",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Documentation review of Figma's Dev Mode product page and Figma Pricing seat tiers (Dev, Full, and Viewer/Collab capabilities). Seat capabilities vary by organization plan.",
+      sources: [
+        { label: "Figma Dev Mode", url: "https://www.figma.com/dev-mode/" },
+        { label: "Figma Pricing", url: "https://www.figma.com/pricing" },
+      ],
+    },
     related: [
       "design-mode-vs-builder-io-visual-copilot",
       "design-mode-vs-locofy",
@@ -1211,7 +1315,7 @@ export const comparisons: Comparison[] = [
       "You want a tiny zero-config toolbar and nothing more.",
     ],
     table: baseFeatures({
-      editing: "Yes — toolbar-based",
+      editing: "Yes — toolbar-based live page design debug",
       mcp: "No",
       history: "Per-session, not exportable",
       os: "Apache 2.0",
@@ -1221,6 +1325,21 @@ export const comparisons: Comparison[] = [
     }),
     honesty:
       "VisBug is fantastic and influential. Design Mode is closest in spirit to it but built for a different era and a different handoff target.",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Review of GoogleChromeLabs/ProjectVisBug repository documentation and Apache-2.0 LICENSE file covering toolbar editing tools, accessibility/contrast overlays, and hotkeys.",
+      sources: [
+        {
+          label: "VisBug GitHub repository",
+          url: "https://github.com/GoogleChromeLabs/ProjectVisBug",
+        },
+        {
+          label: "VisBug Apache-2.0 LICENSE",
+          url: "https://github.com/GoogleChromeLabs/ProjectVisBug/blob/master/LICENSE",
+        },
+      ],
+    },
     related: [
       "design-mode-vs-chrome-devtools",
       "design-mode-vs-stagewise",
@@ -1276,6 +1395,15 @@ export const comparisons: Comparison[] = [
     ],
     honesty:
       "Figma Make is genuinely powerful inside Figma's ecosystem, and the local / GitHub-repo support is real. But it's a paid, credit-metered, Figma-locked generator. Design Mode is the opposite trade: free, open, bring-your-own-LLM, and pointed at the live page you've already shipped.",
+    research: {
+      checkedOn: "3 December 2026",
+      methodology:
+        "Documentation review of Figma Make and Figma Pricing pages covering prompt-to-app generation, Starter limited AI credits, and paid seat monthly AI credit pools. Not benchmarked against a representative codebase.",
+      sources: [
+        { label: "Figma Make", url: "https://www.figma.com/make" },
+        { label: "Figma Pricing", url: "https://www.figma.com/pricing" },
+      ],
+    },
     related: [
       "design-mode-vs-figma-dev-mode",
       "design-mode-vs-builder-io-visual-copilot",

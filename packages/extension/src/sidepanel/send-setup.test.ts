@@ -93,6 +93,8 @@ describe('Send to Agent setup dialog', () => {
     assert.match(blocked, new RegExp(SEND_SETUP_RETRY_HINT.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     const ready = html({ state: 'connected', hasToken: true });
     assert.doesNotMatch(ready, /data-dm-action="send-setup-send" disabled/);
+    assert.match(ready, /data-dm-action="send-setup-close"[^>]*>Back<\/button>/);
+    assert.doesNotMatch(ready, /data-dm-action="send-setup-recheck"/);
     assert.match(ready, /data-dm-send-setup-status="ok"/);
     assert.match(ready, /var\(--dm-success\)/);
     assert.match(ready, /Send 2 changes now/);

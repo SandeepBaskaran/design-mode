@@ -31,8 +31,8 @@ export function BrowserParityDiagram() {
     },
     {
       feature: "Open shortcut",
-      chromium: "Alt+D",
-      firefox: "Alt+D",
+      chromium: "Alt+D (customizable)",
+      firefox: "Alt+D (customizable)",
       safari: "Option–Command–I (Web Inspector)",
     },
     {
@@ -180,41 +180,42 @@ function ShortcutRow({ keys, label }: { keys: string[]; label: string }) {
 export function KeyboardShortcutsDiagram() {
   const groups = [
     {
-      title: "Browser commands (remappable)",
-      note: "Rebind at chrome://extensions/shortcuts or about:addons › Manage Extension Shortcuts.",
+      title: "Activation & tabs",
+      note: "Chrome & Firefox let you rebind Activate at chrome://extensions/shortcuts or about:addons. On Safari, open Web Inspector with ⌥⌘I.",
       items: [
-        { label: "Toggle Design Mode (Chrome & Firefox)", keys: ["Alt", "D"] },
+        { label: "Activate Design Mode (Chrome & Firefox)", keys: ["Alt", "D"] },
+        { label: "Layers / Design / Changes tab", keys: ["Alt", "1 / 2 / 3"] },
+        { label: "Parent / Child element", keys: ["Alt", "↑ / ↓"] },
+        { label: "Design System drawer", keys: ["Alt", "Shift", "T"] },
+      ],
+    },
+    {
+      title: "Inspect, comments & motion",
+      note: "Works on both the inspected page and the side panel.",
+      items: [
+        { label: "Toggle Inspect", keys: ["Alt", "Shift", "I"] },
+        { label: "Comment pin / Region annotate", keys: ["Alt", "Shift", "C / R"] },
+        { label: "Pause / resume motion", keys: ["Alt", "Shift", "P"] },
+      ],
+    },
+    {
+      title: "Editing & history",
+      note: "On Mac, Delete uses Backspace and Undo/Redo accept Cmd or Ctrl.",
+      items: [
+        { label: "Duplicate element", keys: ["Alt", "Shift", "V"] },
+        { label: "Hide / show element", keys: ["Alt", "Shift", "H"] },
+        { label: "Delete element", keys: ["Delete"] },
+        { label: "Undo / Redo", keys: ["Cmd/Ctrl", "Z / Shift+Z"] },
+        { label: "Cancel / Deselect", keys: ["Esc"] },
+      ],
+    },
+    {
+      title: "Changes & export",
+      note: "Hover any icon in the extension toolbar to see its shortcut keycaps.",
+      items: [
+        { label: "Preview Original toggle", keys: ["Alt", "Shift", "O"] },
         { label: "Take screenshot", keys: ["Alt", "Shift", "S"] },
-      ],
-    },
-    {
-      title: "Inspect & panels (read-only)",
-      note: "Active while the side panel is open.",
-      items: [
-        { label: "Toggle Inspect", keys: ["Alt", "I"] },
-        { label: "Layers tab", keys: ["Alt", "1"] },
-        { label: "Design tab", keys: ["Alt", "2"] },
-        { label: "Changes tab", keys: ["Alt", "3"] },
-      ],
-    },
-    {
-      title: "Comments & motion (read-only)",
-      note: "Works directly on the page.",
-      items: [
-        { label: "Drop comment pin", keys: ["Alt", "C"] },
-        { label: "Region comment box", keys: ["Alt", "R"] },
-        { label: "Pause / resume motion", keys: ["Alt", "P"] },
-      ],
-    },
-    {
-      title: "Editing & export (read-only)",
-      note: "On Mac, Undo / Redo use Cmd.",
-      items: [
-        { label: "Deselect element", keys: ["Esc"] },
-        { label: "Delete selected element", keys: ["Delete"] },
-        { label: "Undo change", keys: ["Cmd/Ctrl", "Z"] },
-        { label: "Redo change", keys: ["Cmd/Ctrl", "Shift", "Z"] },
-        { label: "Copy exported CSS", keys: ["Alt", "X"] },
+        { label: "Copy exported CSS", keys: ["Alt", "Shift", "X"] },
       ],
     },
   ];

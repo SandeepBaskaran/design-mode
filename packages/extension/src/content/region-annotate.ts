@@ -22,6 +22,7 @@ let overlay: HTMLDivElement | null = null;
 let rectEl: HTMLDivElement | null = null;
 let pendingBox: HTMLDivElement | null = null;
 let onComplete: ((region: Region | null) => void) | null = null;
+let removeKeyListener: (() => void) | null = null;
 
 export function isRegionDrawActive(): boolean { return active; }
 
@@ -46,6 +47,7 @@ function showPendingRegionBox(region: Region) {
 
 export function clearPendingRegionBox() {
   if (pendingBox) { pendingBox.remove(); pendingBox = null; }
+  document.querySelectorAll('.dm-comment-region:not([data-dm-comment-id])').forEach(el => el.remove());
 }
 
 export function startRegionDraw(complete: (region: Region | null) => void) {
@@ -54,10 +56,23 @@ export function startRegionDraw(complete: (region: Region | null) => void) {
   onComplete = complete;
 
   overlay = document.createElement('div');
+  overlay.id = 'dm-region-overlay';
+  overlay.dataset.dmUi = '1';
   Object.assign(overlay.style, {
     position: 'fixed', inset: '0', zIndex: String(Z_INDEX.DRAWING_CANVAS),
     cursor: 'crosshair', background: 'rgba(0,0,0,0.04)',
   });
+  const hint = document.createElement('div');
+  hint.textContent = 'Drag to outline a region · Click to drop a box · Esc to cancel';
+  Object.assign(hint.style, {
+    position: 'fixed', top: '12px', left: '50%', transform: 'translateX(-50%)',
+    padding: '6px 12px', borderRadius: '9999px', pointerEvents: 'none',
+    background: 'rgba(17,24,39,0.9)', color: '#F9FAFB',
+    border: '1px solid rgba(251,191,36,0.45)',
+    fontFamily: '-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif',
+    fontSize: '12px', fontWeight: '500', boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
+  });
+  overlay.appendChild(hint);
   document.documentElement.appendChild(overlay);
 
   let startX = 0, startY = 0, drawing = false;
@@ -110,16 +125,24 @@ export function startRegionDraw(complete: (region: Region | null) => void) {
   };
 
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') { e.preventDefault(); finish(null); }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      finish(null);
+    }
   };
 
   overlay.addEventListener('pointerdown', onDown);
   overlay.addEventListener('pointermove', onMove);
   overlay.addEventListener('pointerup', onUp);
   window.addEventListener('keydown', onKey, true);
+  removeKeyListener = () => {
+    window.removeEventListener('keydown', onKey, true);
+    removeKeyListener = null;
+  };
 
   function finish(region: Region | null) {
-    window.removeEventListener('keydown', onKey, true);
     teardown();
     // Leave a persistent box on the page while the user composes — it stays
     // until the comment is added (clearPendingRegionBox) or cancelled.
@@ -137,6 +160,8 @@ export function cancelRegionDraw() {
 }
 
 function teardown() {
+  removeKeyListener?.();
   if (rectEl) { rectEl.remove(); rectEl = null; }
   if (overlay) { overlay.remove(); overlay = null; }
+  document.getElementById('dm-region-overlay')?.remove();
 }

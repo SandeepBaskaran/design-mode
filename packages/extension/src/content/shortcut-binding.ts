@@ -21,6 +21,7 @@ export type ShortcutKeyEvent = {
 };
 
 const MODIFIER_KEYS = new Set(['Control', 'Alt', 'Shift', 'Meta', 'OS', 'AltGraph']);
+const NON_TEXT_INPUT_TYPES = new Set(['range', 'checkbox', 'radio', 'color', 'button', 'submit', 'reset', 'file', 'image', 'hidden']);
 
 export function isModifierKey(key: string): boolean {
   return MODIFIER_KEYS.has(key);
@@ -28,10 +29,27 @@ export function isModifierKey(key: string): boolean {
 
 export function isTypingTarget(target: unknown): boolean {
   if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean };
+  const el = target as { tagName?: string; type?: string; isContentEditable?: boolean };
   const tag = el.tagName?.toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  if (tag === 'input') {
+    const type = el.type?.toLowerCase();
+    return !type || !NON_TEXT_INPUT_TYPES.has(type);
+  }
+  if (tag === 'textarea' || tag === 'select') return true;
   return !!el.isContentEditable;
+}
+
+export function shouldSuppressShortcut(
+  e: Pick<ShortcutKeyEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey'> & { target: unknown },
+): boolean {
+  if (e.key === 'Escape') return false;
+  const tag = (e.target as { tagName?: string } | null | undefined)?.tagName?.toLowerCase();
+  if (tag === 'select') {
+    // Allow modified chords (Undo/Redo, Alt+*) and Delete/Backspace from <select>
+    // while keeping bare keys/arrows working inside native dropdowns.
+    return !e.ctrlKey && !e.metaKey && !e.altKey && e.key !== 'Delete' && e.key !== 'Backspace';
+  }
+  return isTypingTarget(e.target);
 }
 
 export function logicalKeyFromCode(code: string): string | null {
@@ -71,16 +89,26 @@ function physicalKeyMatches(e: ShortcutKeyEvent, sc: { key: string; code?: strin
   return fromCode !== null && fromCode === sc.key.toLowerCase();
 }
 
+function isMacOptionDeadKey(e: Pick<ShortcutKeyEvent, 'altKey' | 'key' | 'isComposing'>): boolean {
+  return e.altKey && e.key === 'Dead' && !e.isComposing;
+}
+
 export function matchShortcut(e: ShortcutKeyEvent, sc: { key: string; modifiers: readonly string[]; code?: string }): boolean {
-  if (e.isComposing || e.keyCode === 229 || (e.ctrlKey && e.getModifierState?.('AltGraph'))) return false;
+  // Block active IME composition (and non-Option 229 process keys), while still
+  // allowing macOS Option+letter dead keys (e.g. Option+I produces key='Dead'
+  // and keyCode=229 on Blink even when not composing).
+  const macDead = isMacOptionDeadKey(e);
+  if (e.isComposing || (e.keyCode === 229 && !macDead) || (e.ctrlKey && e.getModifierState?.('AltGraph'))) return false;
   if (!modifiersMatch(e, sc.modifiers)) return false;
   if (logicalKeyMatches(e, sc.key)) return true;
+  // Apple keyboards emit `Backspace` for the key labelled `delete`.
+  if (sc.modifiers.length === 0 && sc.key === 'Delete' && e.key === 'Backspace') return true;
   if (e.altKey && needsPhysicalFallback(e) && physicalKeyMatches(e, sc)) return true;
   return false;
 }
 
 export function bindingFromKeyboardEvent(e: ShortcutKeyEvent): ShortcutBinding | null {
-  if (isModifierKey(e.key) || e.isComposing || e.keyCode === 229 || (e.ctrlKey && e.getModifierState?.('AltGraph'))) return null;
+  if (isModifierKey(e.key) || e.isComposing || (e.keyCode === 229 && !isMacOptionDeadKey(e)) || (e.ctrlKey && e.getModifierState?.('AltGraph'))) return null;
   const modifiers: ShortcutModifier[] = [];
   if (e.ctrlKey || e.metaKey) modifiers.push('ctrl');
   if (e.altKey) modifiers.push('alt');

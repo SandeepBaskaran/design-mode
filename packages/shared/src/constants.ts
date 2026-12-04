@@ -3,7 +3,7 @@
 // ============================================================
 
 export const APP_NAME = 'Design Mode';
-export const APP_VERSION = '3.2.2';
+export const APP_VERSION = '3.3.0';
 
 // Default WebSocket port for companion server
 export const DEFAULT_WS_PORT = 9960;
@@ -86,25 +86,31 @@ export const OUTPUT_DETAIL_LEVELS = [
 ] as const;
 
 // Phase 9: Default keyboard shortcuts
-// Hardcoded defaults. Alt+D and Alt+Shift+S are Chrome-configurable commands
-// (declared in manifest `commands`, rebindable at chrome://extensions/shortcuts);
-// the rest are page/panel shortcuts handled in-extension. Keys lean on Figma
-// conventions (C = comment, R = region/rect)
-// and a single Alt modifier, deliberately avoiding combos the browser/OS
-// claim — notably Alt+F / Alt+E (Chrome menu). Alt+D and Alt+Shift+S are
-// browser commands. Alt+S is not used: on a Mac it types ś, ß, or š.
+// `_execute_action` in manifest `commands` is the single Chrome/Firefox browser
+// shortcut ("Activate the extension", defaulting to Alt+D) that opens Design
+// Mode; the rest are page/panel shortcuts handled in-extension. Shortcuts
+// follow Figma/Framer parallels (1/2/3 tabs, C = comment, R = region, P = pause
+// motion, V = duplicate, H = hide/show, T = tokens, O = preview original,
+// Alt+Up/Down = parent/child, Del/Undo/Redo) paired with Alt+Shift so they
+// never collide with browser menus, omnibox, macOS Option dead keys, or tabs.
 export const DEFAULT_SHORTCUTS = [
-  { key: 'i', modifiers: ['alt'], action: 'toggle-inspect', label: 'Toggle Inspect', category: 'General' },
-  { key: 'c', modifiers: ['alt'], action: 'add-annotation', label: 'Comment', category: 'Annotations' },
-  { key: 'r', modifiers: ['alt'], action: 'region-comment', label: 'Region comment', category: 'Annotations' },
+  { key: 'i', modifiers: ['alt', 'shift'], action: 'toggle-inspect', label: 'Toggle Inspect', category: 'General' },
+  { key: 't', modifiers: ['alt', 'shift'], action: 'open-tokens', label: 'Design System', category: 'General' },
+  { key: 'c', modifiers: ['alt', 'shift'], action: 'add-annotation', label: 'Comment', category: 'Annotations' },
+  { key: 'r', modifiers: ['alt', 'shift'], action: 'region-comment', label: 'Region comment', category: 'Annotations' },
   { key: 'd', modifiers: ['alt'], action: 'toggle-design-mode', label: 'Toggle Design Mode', category: 'General' },
-  { key: 'p', modifiers: ['alt'], action: 'freeze-animations', label: 'Pause motion', category: 'Animation' },
+  { key: 'p', modifiers: ['alt', 'shift'], action: 'freeze-animations', label: 'Pause motion', category: 'Animation' },
   { key: 'Escape', modifiers: [], action: 'deselect', label: 'Deselect', category: 'General' },
+  { key: 'v', modifiers: ['alt', 'shift'], action: 'duplicate-element', label: 'Duplicate Element', category: 'Editing' },
+  { key: 'h', modifiers: ['alt', 'shift'], action: 'toggle-visibility', label: 'Hide / Show Element', category: 'Editing' },
   { key: 'Delete', modifiers: [], action: 'delete-element', label: 'Delete Element', category: 'Editing' },
   { key: 'z', modifiers: ['ctrl'], action: 'undo', label: 'Undo', category: 'Editing' },
   { key: 'z', modifiers: ['ctrl', 'shift'], action: 'redo', label: 'Redo', category: 'Editing' },
   { key: 's', modifiers: ['alt', 'shift'], action: 'screenshot', label: 'Screenshot', category: 'Export' },
-  { key: 'x', modifiers: ['alt'], action: 'export-css', label: 'Export CSS', category: 'Export' },
+  { key: 'x', modifiers: ['alt', 'shift'], action: 'export-css', label: 'Export CSS', category: 'Export' },
+  { key: 'o', modifiers: ['alt', 'shift'], action: 'toggle-original', label: 'Preview Original', category: 'Changes' },
+  { key: 'ArrowUp', modifiers: ['alt'], action: 'select-parent', label: 'Select Parent', category: 'Navigation' },
+  { key: 'ArrowDown', modifiers: ['alt'], action: 'select-child', label: 'Select Child', category: 'Navigation' },
   { key: '1', modifiers: ['alt'], action: 'tab-layers', label: 'Layers Tab', category: 'Navigation' },
   { key: '2', modifiers: ['alt'], action: 'tab-design', label: 'Design Tab', category: 'Navigation' },
   { key: '3', modifiers: ['alt'], action: 'tab-changes', label: 'Changes Tab', category: 'Navigation' },

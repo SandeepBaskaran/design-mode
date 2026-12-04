@@ -170,6 +170,27 @@ test('browser failures remain MCP errors instead of success-shaped clear or scre
   }
 });
 
+test('clear_changes passes optional ids to CLOUD_CLEAR_CHANGES and reports selective count', async () => {
+  const f = fixture();
+  await tenants(f);
+  const mcp = f.load('api/mcp.ts');
+  const inbox = f.load('api/extension/inbox.ts');
+  const pending = mcp.POST(request('dm_test_A', {
+    jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'clear_changes', arguments: { ids: ['c1', 's1'] } },
+  }));
+  await until(() => f.inbound.some(({ message }) => message.requestId));
+  const { message } = f.inbound.find(({ message }) => message.requestId);
+  assert.equal(message.type, 'CLOUD_CLEAR_CHANGES');
+  assert.deepEqual(message.payload.ids, ['c1', 's1']);
+  await inbox.POST(request('dm_test_A', {
+    type: 'RELAY_RESPONSE', responseTo: message.requestId,
+    payload: { ok: true, count: 2 },
+  }));
+  const result = (await (await pending).json()).result;
+  assert.equal(result.isError, undefined);
+  assert.match(result.content[0].text, /Cleared 2 items/);
+});
+
 test('response polling ignores legacy global response keys and times out without an owned reply', async () => {
   const f = fixture();
   const store = f.load('lib/store.ts');

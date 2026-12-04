@@ -7,6 +7,7 @@ export type BlogPost = {
   metaDescription: string;
   keywords: string[];
   datePublished: string;
+  dateModified?: string;
   excerpt: string;
   body: { heading?: string; paragraphs: string[]; code?: string }[];
   related: string[];
@@ -19,6 +20,7 @@ const referencePosts: BlogPost[] = docs.map((doc) => ({
   metaDescription: doc.metaDescription,
   keywords: doc.keywords,
   datePublished: "2026-11-16",
+  ...(doc.dateModified ? { dateModified: doc.dateModified } : {}),
   excerpt: doc.intro,
   body: doc.sections.map((section) => ({
     heading: section.heading,
@@ -486,6 +488,58 @@ const stories: BlogPost[] = [
     related: [
       "design-mode-1-9-0-release",
       "why-we-built-an-mcp-server-for-design-edits",
+    ],
+  },
+  {
+    slug: "design-mode-3-3-0-release",
+    title:
+      "Design Mode 3.3.0 — inline design token switcher, keyboard-first shortcuts, and Safari parity",
+    metaTitle:
+      "Design Mode 3.3.0 — inline design tokens, 20 shortcuts, clear_changes MCP",
+    metaDescription:
+      "Design Mode 3.3.0 adds one-click inline ◆/◇ design token switching across styles, unified 20-shortcut keyboard parity across Chrome, Firefox and Safari, keycap hover tooltips, and scoped clear_changes over MCP.",
+    keywords: [
+      "Design Mode 3.3.0",
+      "design token switcher",
+      "CSS variables visual editor",
+      "Tailwind visual editor",
+      "Safari Web Inspector extension",
+      "MCP clear_changes",
+      "browser visual editor shortcuts",
+    ],
+    datePublished: "2026-12-03",
+    excerpt:
+      "3.3.0 brings Figma/Framer-style inline design token selection right into every style field, simplifies browser activation to one Alt+D command with 19 reliable in-editor shortcuts, adds Safari parity, and ships clear_changes for MCP.",
+    body: [
+      {
+        paragraphs: [
+          "Previously, design tokens lived mainly inside a separate panel view, and browser shortcut registration tried to claim multiple global keys that Chrome and Firefox routinely dropped or conflicted with. Design Mode 3.3.0 fixes both workflows end to end.",
+        ],
+      },
+      {
+        heading: "Inline ◆ / ◇ design token switching",
+        paragraphs: [
+          "Every Color, Fill, Stroke, Typography, and Spacing control now shows whether it is bound to a CSS custom property (◆) or using a raw literal (◇). Click the inline diamond trigger or the swatch to search any token from the inspected page by name, value, or colour swatch and bind it in one click—or click Detach to inspect and edit the resolved raw value cleanly.",
+        ],
+      },
+      {
+        heading: "One Alt+D browser command + 19 in-editor shortcuts",
+        paragraphs: [
+          "Chrome, Firefox, and Safari differ on how extensions register global commands. Design Mode now reserves just one browser-level command—Alt+D (Option+D on Mac) to open or toggle the panel on Chrome and Firefox (Option+Command+I for Web Inspector on Safari)—so the user stays in full control.",
+          "Once open, 19 in-editor shortcuts work reliably both on the inspected page and inside side-panel controls (including sliders, selects, and checkboxes): Delete/Backspace removes an element, Cmd/Ctrl+Z and Shift+Z undo/redo, Alt+1/2/3 switch tabs, Alt+Up/Down walk Parent/Child, Alt+Shift+R starts/Esc cancels Region Annotate, and hovering icons reveals Mac/Windows keycap badges.",
+        ],
+      },
+      {
+        heading: "Scoped clear_changes & Safari parity",
+        paragraphs: [
+          "All three MCP modes (Cloud, Local, and Self-hosted) now share eight common tools with the addition of clear_changes(ids?)—letting your coding agent selectively clear and revert completed IDs without wiping the rest of an active review session. Safari's Web Inspector bundle ships alongside Chrome and Firefox with matching visual cards, guidance, and token controls.",
+        ],
+      },
+    ],
+    related: [
+      "keyboard-shortcuts",
+      "mcp-setup",
+      "browser-support",
     ],
   },
 ];

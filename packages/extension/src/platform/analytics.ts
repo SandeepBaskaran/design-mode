@@ -37,6 +37,8 @@ export type AnalyticsEvent = {
   error_code?: string;
   error_message?: string;
   change_count_bucket?: string;
+  section?: string;
+  motion_trigger?: string;
   step?: string;
   trigger?: string;
   resolved_via?: string;
@@ -54,6 +56,8 @@ const eventNames: Readonly<Record<string, string>> = Object.freeze({
   computed_css: 'dm_computed_css', help: 'dm_help',
   matching_layers: 'dm_matching_layers', media: 'dm_media', setup_popup: 'dm_setup_popup',
   panel_state: 'dm_panel_state',
+  preset: 'dm_preset', layout_guide: 'dm_layout_guide', preview_original: 'dm_preview_original',
+  batch_apply: 'dm_batch_apply', motion_preview: 'dm_motion_preview',
 });
 const features = Object.keys(eventNames);
 const outcomes = ['attempt', 'command_acknowledged', 'clipboard_completed', 'clipboard_failed', 'download_initiated', 'download_failed', 'failure', 'state', 'shown', 'step_action', 'resolved', 'dismissed', 'completed', 'cancelled', 'blocked'];
@@ -62,8 +66,10 @@ const reasons = ['unavailable', 'rejected', 'offline', 'waiting_for_agent', 'bus
 const panelReasons = ['file_access', 'page_unavailable', 'restricted_url'];
 const modes = ['local', 'cloud', 'self-hosted'];
 const states = ['offline', 'running', 'connected', 'on', 'off'];
-const actions = ['open', 'copy', 'download', 'delete', 'duplicate', 'move-up', 'move-down', 'reorder', 'wrap', 'unwrap', 'insert', 'text', 'html', 'edit', 'resolve', 'reopen'];
+const actions = ['open', 'copy', 'download', 'delete', 'duplicate', 'move-up', 'move-down', 'reorder', 'wrap', 'unwrap', 'insert', 'text', 'html', 'edit', 'resolve', 'reopen', 'save', 'apply', 'replay', 'preview', 'force'];
 const kinds = ['element', 'region'];
+const sections = ['position', 'layout', 'appearance', 'typography', 'fill', 'stroke', 'effects', 'motion', 'layout_guide'];
+const motionTriggers = ['hover', 'press', 'focus', 'appear', 'loop', 'scroll'];
 const categories = ['typography', 'spacing', 'layout', 'color', 'border', 'effects', 'position', 'sizing', 'preset', 'text', 'dom'];
 const props = [
   'direction', 'font-family', 'font-feature-settings', 'font-kerning',
@@ -86,11 +92,11 @@ const props = [
   'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
   'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
   'border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius',
-  'align-content', 'align-self', 'box-sizing', 'display',
+  'align-content', 'align-items', 'align-self', 'box-sizing', 'display',
   'flex-basis', 'flex-direction', 'flex-grow', 'flex-shrink',
   'flex-wrap', 'grid-area', 'grid-auto-columns', 'grid-auto-flow',
   'grid-auto-rows', 'grid-column', 'grid-row', 'grid-template-areas',
-  'grid-template-columns', 'grid-template-rows', 'justify-self', 'order',
+  'grid-template-columns', 'grid-template-rows', 'justify-content', 'justify-items', 'justify-self', 'order',
   'place-content', 'place-items', 'place-self',
   'background-attachment', 'background-blend-mode', 'background-clip', 'background-color',
   'background-image', 'background-origin', 'background-position', 'background-repeat',
@@ -117,6 +123,7 @@ const props = [
   'transition-property', 'transition-timing-function', 'translate', 'user-select',
   'view-timeline-axis', 'view-timeline-inset', 'view-timeline-name', 'view-transition-class',
   'view-transition-name', 'visibility', 'will-change',
+  'effect-overlay', 'effect-hidden',
   'anchor-name', 'bottom', 'contain', 'content-visibility',
   'left', 'overflow', 'overflow-x', 'overflow-y',
   'position', 'position-anchor', 'position-area', 'position-try-fallbacks',
@@ -317,8 +324,16 @@ export function sendToAgentBlock(
 }
 
 export function styleAnalytics(property: unknown): Pick<AnalyticsEvent, 'prop' | 'category'> {
-  const kebab = typeof property === 'string'
-    ? property.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/_/g, '-').toLowerCase()
+  let raw = typeof property === 'string' ? property : '';
+  if (raw === '__opacity_pct') raw = 'opacity';
+  else if (raw === '__effect_overlay') raw = 'effect-overlay';
+  else if (raw === '__effect_hidden') raw = 'effect-hidden';
+  else {
+    const motion = raw.match(/^__motion_[a-z]+__(.+)$/);
+    if (motion) raw = motion[1];
+  }
+  const kebab = raw
+    ? raw.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/_/g, '-').toLowerCase()
     : '';
   if (!props.includes(kebab)) return {};
   return { prop: kebab, category: propCategory(kebab) };
@@ -378,6 +393,8 @@ export function boundedEvent(value: unknown): AnalyticsEvent | null {
     if (message) result.error_message = message;
   }
   if (changeCountBuckets.includes(e.change_count_bucket || '')) result.change_count_bucket = e.change_count_bucket;
+  if (sections.includes(e.section || '')) result.section = e.section;
+  if (motionTriggers.includes(e.motion_trigger || '')) result.motion_trigger = e.motion_trigger;
   return result;
 }
 
@@ -387,6 +404,9 @@ export const messageFeatures: Readonly<Record<string, string>> = Object.freeze({
   SP_EXPORT: 'export', SP_SCREENSHOT: 'screenshot', SP_UNDO: 'undo',
   SP_REDO: 'redo', SP_SEND_TO_AGENT: 'send_to_agent',
   SP_SET_ROOT_VAR: 'token_edit', SP_GET_COMPUTED_CSS: 'computed_css', SP_REORDER_LAYER: 'dom',
+  SP_SAVE_PRESET: 'preset', SP_APPLY_PRESET: 'preset', SP_SET_LAYOUT_GUIDES: 'layout_guide',
+  SP_PREVIEW_ORIGINAL: 'preview_original', SP_BATCH_APPLY_CHANGE: 'batch_apply',
+  SP_PREVIEW_ANIMATION: 'motion_preview', SP_REPLAY_APPEAR: 'motion_preview', SP_FORCE_STATE: 'motion_preview',
 });
 
 type Environment = { language?: unknown; brands?: readonly { brand: string }[]; timeZone?: unknown; userAgent?: unknown };

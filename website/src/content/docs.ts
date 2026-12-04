@@ -6,6 +6,7 @@ export type DocPage = {
   metaTitle: string;
   metaDescription: string;
   keywords: string[];
+  dateModified?: string;
   intro: string;
   sections: {
     heading: string;
@@ -28,8 +29,10 @@ export const docs: DocPage[] = [
       "Design Mode Firefox",
       "Firefox add-on",
       "Chrome vs Firefox extension",
+      "Safari Web Inspector extension",
       "browser feature parity",
     ],
+    dateModified: "2026-12-03",
     intro:
       "Design Mode runs on Chromium browsers (Chrome, Edge, Brave, Arc), Firefox 140+ and Safari on Mac. Everything core is available across browsers; a few extras depend on browser APIs, and Safari needs a short manual setup.",
     sections: [
@@ -51,7 +54,7 @@ export const docs: DocPage[] = [
       },
       {
         heading: "Firefox specifics",
-        body: "Design Mode opens as Firefox's native sidebar rather than a right-docked panel; the toolbar button, the View → Sidebar menu, and Alt+D all toggle it. For local files, Firefox manages file:// access from about:addons (there's no per-extension “Allow access to file URLs” toggle like Chrome's).",
+        body: "Design Mode opens as Firefox's native sidebar rather than a right-docked panel; the toolbar button, the View → Sidebar menu, and your browser's extension shortcut (Alt+D by default) all toggle it. For local files, Firefox manages file:// access from about:addons (there's no per-extension “Allow access to file URLs” toggle like Chrome's).",
       },
     ],
     related: ["keyboard-shortcuts", "troubleshooting"],
@@ -62,31 +65,32 @@ export const docs: DocPage[] = [
     metaTitle:
       "Keyboard shortcuts — Design Mode side panel shortcuts reference",
     metaDescription:
-      "Every keyboard shortcut in Design Mode — inspector, comments, tabs, undo/redo, screenshot, export CSS — including the two browser-level commands you can rebind. Designed for fast iteration without leaving the keyboard.",
+      "Every keyboard shortcut in Design Mode — inspector, navigation, comments, tabs, undo/redo, design system, preview original, screenshot, export CSS — plus the single browser activation command.",
     keywords: [
       "Design Mode keyboard shortcuts",
       "design tool shortcuts",
       "Chrome extension shortcuts",
       "keyboard reference",
     ],
+    dateModified: "2026-12-03",
     intro:
-      "Design Mode has 12 shortcuts that work directly on the page while the side panel is open, plus two browser-level commands for opening the panel and taking a screenshot — 14 in total.",
+      "Design Mode has 20 keyboard shortcuts covering the inspector, parent/child navigation, duplicate/hide/delete, comments, tabs, undo/redo, design system, preview original, screenshots, CSS export, and toggling the editor — working both on the inspected page and while the side panel is focused.",
     sections: [
       {
-        heading: "In-page shortcuts",
-        body: "These fire on the page itself while the side panel is open: Alt+I toggles Inspect, Alt+C drops a comment pin, Alt+R starts a region comment (drag a rectangle), Alt+P pauses/resumes all motion on the page, and Alt+X copies the exported CSS to your clipboard.",
+        heading: "In-editor shortcuts",
+        body: "These work both on the page and inside the side panel (unless you are typing in a text field): Alt+Shift+I toggles Inspect, Alt+Shift+T toggles Design System tokens, Alt+Shift+C drops a comment pin, Alt+Shift+R starts region annotate (drag or click to drop a box, Esc cancels), Alt+Shift+P pauses/resumes motion, Alt+Shift+O toggles Preview Original in Changes, Alt+Shift+S captures a screenshot, and Alt+Shift+X copies exported CSS. Using Alt+Shift (Option+Shift on Mac) avoids browser menu, address-bar, and macOS dead-key conflicts.",
       },
       {
-        heading: "Tabs & selection",
-        body: "Alt+1 / Alt+2 / Alt+3 jump to the Layers / Design / Changes tab. Escape deselects back to hover mode. Delete removes the selected element.",
+        heading: "Tabs, navigation & editing",
+        body: "Alt+1 / Alt+2 / Alt+3 switch between Layers / Design / Changes (matching Figma's panel shortcuts without colliding with browser tab switching). Alt+Up / Alt+Down select the Parent or first Child element. Alt+Shift+V duplicates and Alt+Shift+H hides or shows the selected element. Escape cancels region draw or deselects back to hover mode. Delete (or Backspace on Mac) removes the selected element.",
       },
       {
         heading: "Undo & redo",
-        body: "Cmd/Ctrl + Z undoes the last style, text, or DOM change. Cmd/Ctrl + Shift + Z redoes it. Every change in the Changes tab is reversible individually too.",
+        body: "Cmd/Ctrl + Z undoes the last style, text, or DOM change. Cmd/Ctrl + Shift + Z (or Cmd/Ctrl + Y) redoes it. Every change in the Changes tab is reversible individually too.",
       },
       {
-        heading: "Browser-level commands",
-        body: "Alt+D opens Design Mode on Chrome and Firefox (on Safari, open Web Inspector with Option–Command–I); Alt+Shift+S takes a screenshot using the same target and destination as the camera button. Option+S is left free so a Mac can type accented letters. They are browser commands rather than page handlers, so both can be rebound at chrome://extensions/shortcuts on Chrome or about:addons › Manage Extension Shortcuts on Firefox. Browsers treat the supplied keys as suggestions and may leave either command unassigned after an update or conflict. The 12 in-page shortcuts above cannot be remapped from Settings — that list is read-only.",
+        heading: "Opening & toggling Design Mode",
+        body: "Design Mode registers a single browser activation shortcut (Alt+D / Option+D by default) under chrome://extensions/shortcuts on Chrome and about:addons on Firefox so you can customize or keep your preferred key (on Safari, open Web Inspector with Option–Command–I). Once the panel is open, hovering any toolbar icon or tab shows its shortcut with keycap icons.",
       },
     ],
     related: ["changes-tab", "mcp-setup"],
@@ -104,8 +108,9 @@ export const docs: DocPage[] = [
       "VS Code MCP",
       "Claude Desktop MCP",
     ],
+    dateModified: "2026-12-03",
     intro:
-      "Start with the copyable setup prompt at https://designmode.app/mcp, or configure your client below. Examples were checked against first-party documentation on 29 September 2026. MCP support, policy and reload behaviour vary by client version.",
+      "Start with the copyable setup prompt at https://designmode.app/mcp, or configure your client below. Examples match the 3.3.0 setup guides (reviewed 3 December 2026). MCP support, policy and reload behaviour vary by client version.",
     sections: [
       {
         heading: "1. Cloud — the default",
@@ -136,7 +141,7 @@ export const docs: DocPage[] = [
       },
       {
         heading: "Available tools and progressive reads",
-        body: "All modes expose get_session_summary, get_changes, get_screenshot, export_changes, apply_changes, set_change_status, mark_comment_resolved and clear_changes. Start with the summary, then fetch changes once and select unresolved IDs locally: get_changes has no pagination, status filter or max_chars. Use get_screenshot with a returned selector, elementId or commentId (not a raw region argument). export_changes requires format css, tailwind, scss or jsx. Bound writes to explicit IDs; omitting ids in set_change_status affects all items. The icon-led reference is at https://designmode.app/mcp.",
+        body: "All modes expose get_session_summary, get_changes, get_screenshot, export_changes, apply_changes, set_change_status, mark_comment_resolved and clear_changes. Start with the summary, then fetch changes once and select unresolved IDs locally: get_changes has no pagination, status filter or max_chars. Use get_screenshot with a returned selector, elementId or commentId (not a raw region argument). export_changes requires format css, tailwind, scss or jsx. Bound writes and selective cleanup to explicit IDs; omitting ids in set_change_status or clear_changes affects all items. The icon-led reference is at https://designmode.app/mcp.",
       },
       {
         heading: "Local live rounds and the agent skill",

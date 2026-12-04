@@ -6,6 +6,7 @@ import {
   matchShortcut,
   mergeSavedShortcuts,
   needsPhysicalFallback,
+  shouldSuppressShortcut,
   type ShortcutBinding,
   type ShortcutKeyEvent,
 } from './shortcut-binding.ts';
@@ -30,9 +31,10 @@ const escapeSc: ShortcutBinding = { key: 'Escape', modifiers: [] };
 const deleteSc: ShortcutBinding = { key: 'Delete', modifiers: [] };
 
 describe('macOS Option glyphs and dead keys', () => {
-  it('matches Alt+I when Option rewrites e.key to a dead-key glyph', () => {
+  it('matches Alt+I when Option rewrites e.key to a dead-key glyph or keyCode 229', () => {
     assert.equal(matchShortcut(evt({ key: 'ˆ', code: 'KeyI', altKey: true }), altI), true);
     assert.equal(matchShortcut(evt({ key: 'Dead', code: 'KeyI', altKey: true }), altI), true);
+    assert.equal(matchShortcut(evt({ key: 'Dead', code: 'KeyI', altKey: true, keyCode: 229 }), altI), true);
   });
 
   it('matches the rest of the default Alt letter bindings on US Mac glyphs', () => {
@@ -73,9 +75,14 @@ describe('modifiers', () => {
     assert.equal(matchShortcut(evt({ key: 'z', code: 'KeyZ', ctrlKey: true }), { key: 'z', modifiers: ['ctrl'] }), true);
   });
 
-  it('requires shift when the binding includes it', () => {
+  it('requires shift when the binding includes it and matches Alt+Shift chords across Mac/Windows', () => {
     assert.equal(matchShortcut(evt({ key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true }), ctrlShiftZ), true);
     assert.equal(matchShortcut(evt({ key: 'z', code: 'KeyZ', ctrlKey: true }), ctrlShiftZ), false);
+    const altShiftI: ShortcutBinding = { key: 'i', modifiers: ['alt', 'shift'] };
+    assert.equal(matchShortcut(evt({ key: 'I', code: 'KeyI', altKey: true, shiftKey: true }), altShiftI), true);
+    assert.equal(matchShortcut(evt({ key: 'ˆ', code: 'KeyI', altKey: true, shiftKey: true }), altShiftI), true);
+    assert.equal(matchShortcut(evt({ key: 'Dead', code: 'KeyI', altKey: true, shiftKey: true, keyCode: 229 }), altShiftI), true);
+    assert.equal(matchShortcut(evt({ key: 'i', code: 'KeyI', altKey: true }), altShiftI), false);
   });
 
   it('rejects Alt+I without Alt and rejects extra Shift', () => {
@@ -83,9 +90,11 @@ describe('modifiers', () => {
     assert.equal(matchShortcut(evt({ key: 'i', code: 'KeyI', altKey: true, shiftKey: true }), altI), false);
   });
 
-  it('keeps Escape and Delete on e.key', () => {
+  it('keeps Escape and Delete on e.key and accepts Mac Backspace for Delete', () => {
     assert.equal(matchShortcut(evt({ key: 'Escape', code: 'Escape' }), escapeSc), true);
     assert.equal(matchShortcut(evt({ key: 'Delete', code: 'Delete' }), deleteSc), true);
+    assert.equal(matchShortcut(evt({ key: 'Backspace', code: 'Backspace' }), deleteSc), true);
+    assert.equal(matchShortcut(evt({ key: 'Backspace', code: 'Backspace', altKey: true }), deleteSc), false);
     assert.equal(needsPhysicalFallback(evt({ key: 'Escape', code: 'Escape' })), false);
   });
 });
@@ -129,22 +138,37 @@ describe('typing / contentEditable safety', () => {
     assert.deepEqual(bindingFromKeyboardEvent(key), { key: 'é', modifiers: [] });
   });
 
-  it('treats input, textarea, select, and contentEditable as typing targets', () => {
+  it('treats text input, textarea, select, and contentEditable as typing targets, but not sliders/checkboxes', () => {
     assert.equal(isTypingTarget({ tagName: 'INPUT' }), true);
+    assert.equal(isTypingTarget({ tagName: 'INPUT', type: 'text' }), true);
+    assert.equal(isTypingTarget({ tagName: 'INPUT', type: 'range' }), false);
+    assert.equal(isTypingTarget({ tagName: 'INPUT', type: 'checkbox' }), false);
+    assert.equal(isTypingTarget({ tagName: 'INPUT', type: 'color' }), false);
     assert.equal(isTypingTarget({ tagName: 'TEXTAREA' }), true);
     assert.equal(isTypingTarget({ tagName: 'SELECT' }), true);
     assert.equal(isTypingTarget({ tagName: 'DIV', isContentEditable: true }), true);
     assert.equal(isTypingTarget({ tagName: 'DIV', isContentEditable: false }), false);
     assert.equal(isTypingTarget(null), false);
   });
+
+  it('allows Undo/Redo/Delete and Alt shortcuts when focus sits on a select dropdown', () => {
+    const select = { tagName: 'SELECT' };
+    assert.equal(shouldSuppressShortcut({ target: select, key: 'i', altKey: false, ctrlKey: false, metaKey: false }), true);
+    assert.equal(shouldSuppressShortcut({ target: select, key: 'z', altKey: false, ctrlKey: true, metaKey: false }), false);
+    assert.equal(shouldSuppressShortcut({ target: select, key: 'Delete', altKey: false, ctrlKey: false, metaKey: false }), false);
+    assert.equal(shouldSuppressShortcut({ target: select, key: 'i', altKey: true, ctrlKey: false, metaKey: false }), false);
+    assert.equal(shouldSuppressShortcut({ target: { tagName: 'INPUT', type: 'text' }, key: 'Delete', altKey: false, ctrlKey: false, metaKey: false }), true);
+  });
 });
 
 describe('custom recorder roundtrip', () => {
-  it('stores a logical letter + physical code for Option-transformed keys', () => {
+  it('stores a logical letter + physical code for Option-transformed keys and Blink dead keys', () => {
     const binding = bindingFromKeyboardEvent(evt({ key: 'ˆ', code: 'KeyI', altKey: true }));
     assert.deepEqual(binding, { key: 'i', modifiers: ['alt'], code: 'KeyI' });
     assert.equal(matchShortcut(evt({ key: 'ˆ', code: 'KeyI', altKey: true }), binding!), true);
     assert.equal(matchShortcut(evt({ key: 'Dead', code: 'KeyI', altKey: true }), binding!), true);
+    const macDeadBinding = bindingFromKeyboardEvent(evt({ key: 'Dead', code: 'KeyI', altKey: true, keyCode: 229 }));
+    assert.deepEqual(macDeadBinding, { key: 'i', modifiers: ['alt'], code: 'KeyI' });
   });
 
   it('round-trips Option+digit without persisting the glyph', () => {

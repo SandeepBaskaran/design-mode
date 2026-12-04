@@ -78,7 +78,7 @@ All modes expose these eight tools:
 | `apply_changes` | Required `changes`: array of `{elementId, styles}`; styles maps CSS property names to string values. Browser preview write, not source editing. |
 | `set_change_status` | Required `status`: `todo`, `in_progress` or `resolved`; optional `ids` array. Always provide the selected IDs—omission affects all items. |
 | `mark_comment_resolved` | `commentId` required; set `resolved` explicitly to true or false. |
-| `clear_changes` | `{}`; destructive session clear that reverts live edits. Requires specific user approval. |
+| `clear_changes` | Optional `ids` array of change or comment IDs to revert selectively; omit `ids` to clear and revert the entire session. Ask before clearing all. |
 
 Start with the summary, fetch the report once, select unresolved items locally and inspect only needed screenshots. Do not repeatedly fetch a large full report when nothing changed. If it exceeds the client's capacity, explain the limit and ask the user to scope the hand-off; do not fabricate server-side filters.
 

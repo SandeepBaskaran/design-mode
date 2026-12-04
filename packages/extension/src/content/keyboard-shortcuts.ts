@@ -8,9 +8,9 @@ import { DEFAULT_SHORTCUTS } from '@shared/constants';
 import type { KeyboardShortcut } from '@shared/types';
 import {
   bindingFromKeyboardEvent,
-  isTypingTarget,
   matchShortcut,
   mergeSavedShortcuts,
+  shouldSuppressShortcut,
 } from './shortcut-binding';
 
 type ShortcutHandler = () => void;
@@ -59,7 +59,7 @@ export function disableShortcuts() {
 
 function onKeyDown(e: KeyboardEvent) {
   if (e.repeat) return;
-  if (isTypingTarget(e.target) && e.key !== 'Escape') return;
+  if (shouldSuppressShortcut(e)) return;
 
   for (const sc of shortcuts) {
     if (matchShortcut(e, sc)) {

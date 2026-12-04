@@ -29,13 +29,15 @@ import { escapeAttr, rgbToHex } from '../content/helpers';
 import { sizeFieldView, type AuthoredDimension } from '../content/authored-sizing';
 import { AGENT_COMMAND_MARKDOWN, AGENT_TOOLS } from './agent-workflow';
 import { localMcpCommand, localMcpConfig, renderSendSetupDialog, sendSetupStep, type SendSetupModel } from './send-setup';
+import { renderHoverGuideView as renderHoverGuideMarkup } from './hover-guide';
 import { reviewFile, shotsFromCapture } from './review-export';
 import { changeGroupKey, styleChangeGroupKey, collectGroupRevertIds } from './change-group';
 import { changeGroupIsStale } from './change-staleness';
 import { createInspectorOperation, InspectorOperationCancelled, runInspectorAction, type InspectorOperation } from './inspector-operation';
 import { componentGroup, groupByComponent, type ComponentContext } from '../component-group';
 import { parseFeedbackSession, type FeedbackSessionView } from './feedback-view';
-import { configureShortcutStorage, enableShortcuts, loadShortcuts, registerShortcut } from '../content/keyboard-shortcuts';
+import { configureShortcutStorage, enableShortcuts, getShortcuts, loadShortcuts, registerShortcut } from '../content/keyboard-shortcuts';
+import { shouldSuppressShortcut } from '../content/shortcut-binding';
 import { diffWords } from './word-diff';
 import { writeScreenshotClipboard } from './screenshot-clipboard';
 import { writeInspectorTextClipboard } from '../inspector/clipboard';
@@ -48,6 +50,17 @@ import {
   type ResolvedCategory as A11yResolvedCategory,
   type Rating as A11yRating, type Rgb, type Rgba,
 } from './contrast';
+import {
+  buildFilteredDesignSystemExport,
+  findConsolidatedTokenForScaleEntry,
+  formatEditedColorForToken,
+  formatRgbaDisplay,
+  formatScopeMeta,
+  isBareHslTriplet,
+  parseCssColorAny,
+  parseTokenReference,
+  presetKindsForFilter,
+} from './design-system-helpers';
 
 /* ── Strict HTML sanitizer for the rich-text editor seed ──
    The contenteditable in the Typography section is seeded with the
@@ -76,16 +89,17 @@ function safeCssColor(v: string): string {
   const t = v.trim();
   if (!t || t.length > 200) return '';
   // Hex #rgb / #rgba / #rrggbb / #rrggbbaa
-  if (/^#[0-9a-f]{3,8}$/i.test(t)) return t;
+  if (/^#[0-9a-f]{3,8}$/i.test(t)) return escapeAttr(t);
   // CSS named colours / global keywords
-  if (/^(transparent|currentcolor|inherit|initial|unset|revert|revert-layer|none)$/i.test(t)) return t;
-  if (/^[a-z]+$/i.test(t)) return t;
+  if (/^(transparent|currentcolor|inherit|initial|unset|revert|revert-layer|none)$/i.test(t)) return escapeAttr(t);
+  if (/^[a-z]+$/i.test(t)) return escapeAttr(t);
   // Functional colour syntaxes — strict whole-string match, no
-  // semicolons allowed inside the args (CSS doesn't need ; in any
-  // colour function, so this is a tight exfil guard).
-  if (/^(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix)\([^;{}]+\)$/i.test(t)) return t;
-  // var(--token, fallback) — token name + optional fallback (no ;).
-  if (/^var\(--[a-z0-9_-]+(\s*,\s*[^;{}]+)?\)$/i.test(t)) return t;
+  // semicolons, quotes, angle brackets, or backslashes allowed inside the args.
+  if (/^(rgb|rgba|hsl|hsla|hwb|lab|lch|oklab|oklch|color|color-mix)\([^;"'<>\\{}]+\)$/i.test(t)) return escapeAttr(t);
+  // Bare shadcn/Tailwind v3 HSL triplet (`222.2 84% 4.9%`).
+  if (isBareHslTriplet(t)) return escapeAttr(`hsl(${t})`);
+  // var(--token, fallback) — token name + optional fallback (no ; or HTML/attribute meta-characters).
+  if (/^var\(--[a-z0-9_-]+(\s*,\s*[^;"'<>\\{}]+)?\)$/i.test(t)) return escapeAttr(t);
   return '';
 }
 
@@ -203,6 +217,19 @@ let sendSetupResolved = false;
 // single selection. Resets whenever the selected element changes.
 let matchingLayersChecked = false;
 let shortcutsOpen = false;
+let browserCommandsLoaded = false;
+const browserCommandsMap: Record<string, string> = {};
+let lastShortcutScreenshotAt = 0;
+function requestScreenshotDebounced() {
+  const now = Date.now();
+  if (now - lastShortcutScreenshotAt < 800) return;
+  lastShortcutScreenshotAt = now;
+  void runInspectorAction(takeScreenshot());
+}
+function closePanelFromShortcut() {
+  if (IS_SAFARI) { void runInspectorAction(send({ type: 'SP_DEACTIVATE' })); return; }
+  try { window.close(); } catch {}
+}
 let contributeOpen = false;
 let fileAccessBlocked = false;
 let pageUnavailable = false;
@@ -235,11 +262,15 @@ let inspecting = true;
 // guide (hoverGuideProceeded gates "Continue anyway"). Both reset when hover
 // returns so the panel auto-restores the normal experience.
 let hoverAvailable = true;
+let hoverGuideConsent = false;
 let hoverGuideProceeded = false;
 function applyHoverAvailable(next: boolean) {
   if (next === hoverAvailable) return;
   hoverAvailable = next;
-  if (next) hoverGuideProceeded = false;
+  if (next) {
+    hoverGuideConsent = false;
+    hoverGuideProceeded = false;
+  }
 }
 // While a comment composer is open (add / edit / region) we suspend inspect
 // so page clicks don't hijack what the user is annotating, then restore it.
@@ -310,7 +341,7 @@ let feedbackSentUntil = 0;
 // (same source the Copy Prompt reads) so they appear in the Changes tab.
 let tokenChanges: Array<{ cssVar: string; scopeSelector: string; original: string; current: string; system?: string }> = [];
 let batchAppliedChanges: Set<string> = new Set();
-let mediaInfo: { kind: string; src: string; alt?: string; naturalWidth?: number; naturalHeight?: number; filename?: string; markup?: string; isObjectUrl?: boolean; poster?: string; bytes?: number } | null = null;
+let mediaInfo: { kind: string; src: string; clipboardDataUrl?: string; alt?: string; naturalWidth?: number; naturalHeight?: number; filename?: string; markup?: string; isObjectUrl?: boolean; poster?: string; bytes?: number } | null = null;
 let lastMediaElementId: string | null = null;
 let activeColorPickerProp: string | null = null;
 // Which open picker has its "Custom colour" (HSV) sub-view expanded. The
@@ -319,6 +350,7 @@ let colorAdvancedProp: string | null = null;
 // Tokens-only dropdown (a focus-driven shortcut on hex inputs) — distinct
 // from the full HSV+tokens panel that opens on swatch click.
 let tokensDropdownProp: string | null = null;
+let inlineTokenSearch = '';
 let colorPickerSearch = '';
 // Inline contrast checker (WCAG ratio + AA/AAA badge + rating label)
 // shown above the SV gradient. Category / Level live in browser.storage.local
@@ -482,6 +514,24 @@ let shadowMenuProp: string | null = null;
 let tokenScopeFilter = 'all';
 let tokenSystemFilter: string | null = null;
 let componentTokensOpen = false;
+let tokenAliasPickerKey: string | null = null;
+let tokenAliasSearch = '';
+
+const TOKEN_COLOR_PROP_PREFIX = '__dm_token_color:';
+function encodeTokenColorProp(scopeSelector: string, cssVar: string): string {
+  return TOKEN_COLOR_PROP_PREFIX + encodeURIComponent(scopeSelector) + ':' + cssVar;
+}
+function decodeTokenColorProp(prop: string): { scopeSelector: string; cssVar: string } | null {
+  if (!prop.startsWith(TOKEN_COLOR_PROP_PREFIX)) return null;
+  const rest = prop.slice(TOKEN_COLOR_PROP_PREFIX.length);
+  const idx = rest.indexOf(':');
+  if (idx < 0) return null;
+  try {
+    return { scopeSelector: decodeURIComponent(rest.slice(0, idx)), cssVar: rest.slice(idx + 1) };
+  } catch {
+    return null;
+  }
+}
 
 // v1.2: Computed CSS
 let computedCssOpen = false;
@@ -751,8 +801,13 @@ function parseNumeric(val: string): { num: number; unit: string } | null {
   // Accept scientific notation (e.g. `1.67772e-14px`) — a computed radius
   // resolved from a percentage / transform can come back in exponent form,
   // which used to fail the match and pass through raw as `1.67772e-`.
-  const m = val.match(/^(-?[\d.]+(?:[eE][-+]?\d+)?)\s*(px|rem|em|%|vw|vh|vmin|vmax|ch|ex|deg|s|ms)?$/);
-  if (m) return { num: parseFloat(m[1]), unit: m[2] || '' };
+  const m = val.match(/^(-?[\d.]+(?:[eE][-+]?\d+)?)\s*(px|rem|em|%|vw|vh|vmin|vmax|ch|ex|pt|deg|s|ms|fr)?$/);
+  if (m) {
+    const raw = parseFloat(m[1]);
+    if (!Number.isFinite(raw)) return null;
+    const rounded = Math.round(raw * 100) / 100;
+    return { num: Object.is(rounded, -0) ? 0 : rounded, unit: m[2] || '' };
+  }
   return null;
 }
 
@@ -811,7 +866,7 @@ function resetInspectorTarget() {
   awaitingRegionDraw = false; regionCommentPending = false;
   editingCommentId = null; viewingCommentId = null; deletingCommentId = null;
   inspectSuspendedForComment = false; inspectWasOnBeforeComment = false;
-  pageSealed = false; inspectWrapperOptedIn = false; hoverAvailable = true; hoverGuideProceeded = false;
+  pageSealed = false; inspectWrapperOptedIn = false; hoverAvailable = true; hoverGuideConsent = false; hoverGuideProceeded = false;
   motionForcedTrigger = null; pageForcedState = null; previewingOriginal = false; animationsFrozen = false;
   computedCssOpen = false; computedCssText = ''; activeColorPickerProp = null;
   tokensDropdownProp = null; tokenBadgeMenuProp = null; tokenPickerProp = null; shadowMenuProp = null;
@@ -876,13 +931,16 @@ function resolveTokenScopeKind(scopeSelector?: string): 'root' | 'theme' | 'comp
 }
 async function send(msg: any, operation = beginInspectorOperation()): Promise<any> {
   operation.assertCurrent();
-  const feature = msg?.silentAnalytics ? undefined : (Object.hasOwn(messageFeatures, msg?.type) ? messageFeatures[msg.type] : undefined);
+  const feature = msg?.silentAnalytics || (msg?.type === 'SP_FORCE_STATE' && !msg?.on)
+    ? undefined
+    : (Object.hasOwn(messageFeatures, msg?.type) ? messageFeatures[msg.type] : undefined);
   const styleBatch = msg?.type === 'SP_APPLY_STYLES' ? styleAnalyticsList(msg.changes) : [];
+  const forceTrigger = msg?.state === ':hover' ? 'hover' : msg?.state === ':active' ? 'press' : msg?.state === ':focus-within' ? 'focus' : undefined;
   const extra: Partial<AnalyticsEvent> =
     msg?.type === 'SP_GET_COMPUTED_CSS' ? { action: 'open' } :
     msg?.type === 'SP_SET_ROOT_VAR' ? { scope: resolveTokenScopeKind(msg.scopeSelector) } :
-    msg?.type === 'SP_APPLY_STYLE' ? styleAnalytics(msg.property) :
-    msg?.type === 'SP_APPLY_STYLES' ? (styleBatch[0] || {}) :
+    msg?.type === 'SP_APPLY_STYLE' ? { ...styleAnalytics(msg.property), ...(msg.analyticsSection ? { section: msg.analyticsSection } : {}), ...(msg.analyticsMotionTrigger ? { motion_trigger: msg.analyticsMotionTrigger } : {}) } :
+    msg?.type === 'SP_APPLY_STYLES' ? { ...(styleBatch[0] || {}), ...(msg.analyticsSection ? { section: msg.analyticsSection } : {}) } :
     msg?.type === 'SP_UPDATE_COMMENT' ? { action: 'edit' } :
     msg?.type === 'SP_SET_COMMENT_RESOLVED' ? { action: msg.resolved === false ? 'reopen' : 'resolve' } :
     msg?.type === 'SP_SET_TEXT' ? { action: 'text', category: 'text' } :
@@ -891,6 +949,12 @@ async function send(msg: any, operation = beginInspectorOperation()): Promise<an
     msg?.type === 'SP_REORDER_LAYER' ? { action: 'reorder', category: 'dom' } :
     msg?.type === 'SP_EXPORT' ? { format: msg.format, change_count_bucket: changeCountBucket(siteChangeCount()) } :
     msg?.type === 'SP_SEND_TO_AGENT' ? { mode: mcpMode, change_count_bucket: changeCountBucket(siteChangeCount()), trigger: msg.analyticsTrigger } :
+    msg?.type === 'SP_SAVE_PRESET' ? { action: 'save', section: msg.kind } :
+    msg?.type === 'SP_APPLY_PRESET' ? { action: 'apply', section: msg.preset?.kind } :
+    msg?.type === 'SP_SET_LAYOUT_GUIDES' ? { section: 'layout_guide', state: Array.isArray(msg.layers) && msg.layers.some((l: any) => l?.visible) ? 'on' : 'off' } :
+    msg?.type === 'SP_PREVIEW_ANIMATION' ? { action: 'preview', section: 'motion', motion_trigger: 'loop' } :
+    msg?.type === 'SP_REPLAY_APPEAR' ? { action: 'replay', section: 'motion', motion_trigger: 'appear' } :
+    msg?.type === 'SP_FORCE_STATE' ? { action: 'force', state: 'on', section: 'motion', ...(forceTrigger ? { motion_trigger: forceTrigger } : {}) } :
     {};
   const page_scheme = pageSchemeFromUrl(boundPageUrl);
   // One event per command, with its outcome. There is no separate "attempt"
@@ -903,9 +967,9 @@ async function send(msg: any, operation = beginInspectorOperation()): Promise<an
     if (styleBatch.length <= 1) emit({ feature, page_scheme, ...extra, ...fields });
     else for (const item of styleBatch) emit({ feature, page_scheme, ...extra, ...item, ...fields });
   };
-  // analyticsTrigger only labels the event above; it is not part of the command.
-  const wire = msg && typeof msg === 'object' && 'analyticsTrigger' in msg
-    ? (({ analyticsTrigger: _trigger, ...command }) => command)(msg)
+  // Analytics-only tags only label the event above; strip them before forwarding.
+  const wire = msg && typeof msg === 'object' && ('analyticsTrigger' in msg || 'analyticsSection' in msg || 'analyticsMotionTrigger' in msg || 'silentAnalytics' in msg)
+    ? (({ analyticsTrigger: _t, analyticsSection: _s, analyticsMotionTrigger: _m, silentAnalytics: _silent, ...command }) => command)(msg)
     : msg;
   const stamped = (myTabId != null && msg && typeof msg.type === 'string' && msg.type.startsWith('SP_'))
     ? { ...wire, targetTabId: myTabId }
@@ -976,7 +1040,11 @@ port.onMessage.addListener((msg) => {
     return;
   }
   if (msg.type === 'REQUEST_SCREENSHOT') {
-    void runInspectorAction(takeScreenshot());
+    requestScreenshotDebounced();
+    return;
+  }
+  if (msg.type === 'CLOSE_PANEL') {
+    closePanelFromShortcut();
     return;
   }
   if (msg.type === 'PAGE_NAVIGATING') {
@@ -1362,7 +1430,8 @@ async function drainColorWrites() {
   try {
     while (pendingColors.length) {
       const next = pendingColors.shift()!;
-      if (!next.operation.isCurrent() || info?.id !== next.elementId) continue;
+      const isTokenColor = next.prop.startsWith('__dm_token_color:');
+      if (!next.operation.isCurrent() || (!isTokenColor && info?.id !== next.elementId)) continue;
       try {
         await applyStyle(next.prop, next.value, false, next.operation);
       } catch (error) {
@@ -1380,7 +1449,8 @@ function getDragHueFromAttr(prop: string): number {
   // The current hue is stashed on the SV gradient as `data-dm-color-h`
   // (set during render). For drags that happen on the SV plane, we use
   // that hue; for hue-slider drags, the new hue is computed from x.
-  const sv = root.querySelector<HTMLElement>('[data-dm-color-sv="' + prop + '"]');
+  const selProp = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(prop) : prop;
+  const sv = root.querySelector<HTMLElement>('[data-dm-color-sv="' + selProp + '"]');
   return sv ? parseFloat(sv.dataset.dmColorH || '0') : 0;
 }
 
@@ -1417,7 +1487,8 @@ function handleColorPointer(e: PointerEvent) {
     const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const h = x * 360;
     // Preserve the current S/V by rebuilding from the current swatch RGB.
-    const swatch = root.querySelector<HTMLButtonElement>('[data-dm-color-trigger="' + colorDrag.prop + '"]');
+    const selProp = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(colorDrag.prop) : colorDrag.prop;
+    const swatch = root.querySelector<HTMLButtonElement>('[data-dm-color-trigger="' + selProp + '"]');
     let s = 1, v = 1;
     if (swatch) {
       const cs = window.getComputedStyle(swatch).backgroundColor;
@@ -1501,6 +1572,27 @@ function applyShadowFromFields(operation = beginInspectorOperation()) {
 // content script's APPLY_STYLE handler does the multi-select fan-out, undo
 // bookkeeping, and stylesheet write — keeping all of it on one path is what
 // makes Changes-tab grouping and reverts predictable.
+async function applyTokenColorStyle(property: string, value: string, operation = beginInspectorOperation()): Promise<void> {
+  const tokenColor = decodeTokenColorProp(property);
+  if (!tokenColor) return;
+  const { scopeSelector, cssVar } = tokenColor;
+  const tok = designSystem?.tokens.find(t => t.cssVar === cssVar);
+  const variant = tok?.variants.find(v => v.scope.selector === scopeSelector);
+  const originalDeclared = variant?.value ?? tok?.value ?? '';
+  const commitVal = formatEditedColorForToken(value, originalDeclared);
+  editedTokens.set(tokenEditKey(scopeSelector, cssVar), commitVal);
+  const res = await operation.wait(send({ type: 'SP_SET_ROOT_VAR', cssVar, value: commitVal, scopeSelector }, operation));
+  if (res?.tokenChanges) tokenChanges = res.tokenChanges;
+  if (res?.undoCount != null) undoCount = res.undoCount;
+  if (res?.redoCount != null) redoCount = res.redoCount;
+  if (commitVal.startsWith('var(')) {
+    designSystem = null;
+    await refreshDesignSystem(true, operation);
+  } else {
+    render();
+  }
+}
+
 async function applyStyle(property: string, value: string, preserveEffectSlots = false, operation = beginInspectorOperation()): Promise<void> {
   operation.assertCurrent();
   if (property === 'lineHeight' && value && !CSS.supports('line-height', value)) return;
@@ -1521,6 +1613,9 @@ async function applyStyle(property: string, value: string, preserveEffectSlots =
   if (property === '__stroke_color' || property === '__stroke_weight' || property === '__stroke_style') {
     return applyStrokeProperty(property, value, operation);
   }
+  if (property.startsWith('__dm_token_color:')) {
+    return applyTokenColorStyle(property, value, operation);
+  }
   // Motion interaction target: `__motion_<trigger>__<cssProp>` writes the
   // CSS prop into a state-variant rule (`:hover` etc.) rather than the base
   // rule, so it only applies while that interaction state is active.
@@ -1528,7 +1623,7 @@ async function applyStyle(property: string, value: string, preserveEffectSlots =
   if (motionMatch) {
     const state = MOTION_TRIGGER_STATE[motionMatch[1]];
     if (state) {
-      const res = await operation.wait(send({ type: 'SP_APPLY_STYLE', property: motionMatch[2], value, state }, operation));
+      const res = await operation.wait(send({ type: 'SP_APPLY_STYLE', property: motionMatch[2], value, state, analyticsSection: 'motion', analyticsMotionTrigger: motionMatch[1] }, operation));
       if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; render();
     }
     return;
@@ -2021,6 +2116,15 @@ async function applyAttribute(elementId: string, attributeName: string, value: s
   operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SET_ATTRIBUTE', elementId, attributeName, value }, operation)); if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.undoCount != null) undoCount = res.undoCount; if (res.redoCount != null) redoCount = res.redoCount; render(); }
 async function domAction(action: string, operation = beginInspectorOperation()) {
   operation.assertCurrent();
+  if (action === 'duplicate' && multiSelectIds.length >= 2) {
+    for (const id of [...multiSelectIds]) {
+      await operation.wait(send({ type: 'SP_DOM_ACTION', action: 'duplicate', elementId: id }, operation));
+    }
+    await operation.wait(refreshDomTree(operation));
+    await operation.wait(refreshChanges(operation));
+    render();
+    return;
+  }
   const elementIds = action === 'delete' && multiSelectIds.length > 0 ? [...multiSelectIds] : undefined;
   const res = await operation.wait(send({ type: 'SP_DOM_ACTION', action, elementIds }, operation));
   if (res.info) info = res.info;
@@ -2071,6 +2175,9 @@ async function handleLayerClick(id: string, e: MouseEvent, operation = beginInsp
   operation.assertCurrent();
   const isShift = !!e.shiftKey;
   const isToggle = !isShift && (layerMultiSelectMode || e.metaKey || e.ctrlKey);
+  if (!multiSelectAnchor && typeof info !== 'undefined' && info?.id) {
+    multiSelectAnchor = info.id;
+  }
   if (isShift && multiSelectAnchor) {
     const visible = getVisibleLayers();
     const ai = visible.findIndex(n => n.id === multiSelectAnchor);
@@ -2154,13 +2261,122 @@ async function downloadMedia(operation = beginInspectorOperation()) {
   trackFeature({ feature: 'media', action: 'download', media: m.kind, outcome: ok ? 'download_initiated' : 'download_failed', ...(ok ? {} : { reason: 'rejected', error_code: 'download_blocked' }) });
   if (ok) flashActionButton('download-media', icon('check', 11) + ' Downloaded');
 }
+async function mediaAssetToPngBlob(src: string, naturalWidth?: number, naturalHeight?: number, markup?: string): Promise<Blob | null> {
+  if (typeof document === 'undefined') return null;
+  if (markup) {
+    const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
+    return mediaAssetToPngBlob(svgUrl, naturalWidth, naturalHeight);
+  }
+  if (!src) return null;
+  if (src.startsWith('data:image/png')) {
+    try {
+      const r = await fetch(src);
+      return await r.blob();
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const resp = await fetch(src);
+    const blob = await resp.blob();
+    if (blob.type === 'image/png') return blob;
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bmp = await createImageBitmap(blob);
+        const w = bmp.width || naturalWidth || 128;
+        const h = bmp.height || naturalHeight || 128;
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(bmp, 0, 0, w, h);
+          bmp.close?.();
+          const pngBlob = await new Promise<Blob | null>(res => c.toBlob(res, 'image/png'));
+          if (pngBlob) return pngBlob;
+        } else {
+          bmp.close?.();
+        }
+      } catch {}
+    }
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      img.decoding = 'async';
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Image load failed'));
+        img.src = objUrl;
+      });
+      const w = img.naturalWidth || naturalWidth || 128;
+      const h = img.naturalHeight || naturalHeight || 128;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, w, h);
+      return await new Promise<Blob | null>(res => c.toBlob(res, 'image/png'));
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  } catch {
+    return null;
+  }
+}
+
 async function copySvgMarkup(operation = beginInspectorOperation()) {
   operation.assertCurrent();
-  if (!mediaInfo?.markup) return;
+  if (!mediaInfo) return;
+  const m = mediaInfo;
   let ok = false;
-  try { await operation.wait(navigator.clipboard.writeText(mediaInfo.markup)); ok = true; } catch { operation.assertCurrent(); }
-  trackFeature({ feature: 'media', action: 'copy', media: 'svg', outcome: ok ? 'clipboard_completed' : 'clipboard_failed', ...(ok ? {} : { reason: 'rejected', error_code: 'clipboard_denied' }) });
-  if (ok) flashActionButton('copy-svg-markup', icon('check', 9) + ' Copied');
+  try {
+    const canWriteItems = typeof ClipboardItem !== 'undefined' && typeof navigator !== 'undefined' && typeof navigator.clipboard?.write === 'function';
+    if (m.kind === 'svg' && m.markup) {
+      if (canWriteItems) {
+        try {
+          const pngBlob = await operation.wait(mediaAssetToPngBlob('', m.naturalWidth, m.naturalHeight, m.markup));
+          const textBlob = new Blob([m.markup], { type: 'text/plain' });
+          const itemData: Record<string, Blob> = { 'text/plain': textBlob };
+          if (pngBlob) itemData['image/png'] = pngBlob;
+          await operation.wait(navigator.clipboard.write([new ClipboardItem(itemData)]));
+          ok = true;
+        } catch {
+          operation.assertCurrent();
+          await operation.wait(navigator.clipboard.writeText(m.markup));
+          ok = true;
+        }
+      } else {
+        await operation.wait(navigator.clipboard.writeText(m.markup));
+        ok = true;
+      }
+    } else if (canWriteItems) {
+      let pngBlob = await operation.wait(mediaAssetToPngBlob(
+        m.clipboardDataUrl || m.src || m.poster || '',
+        m.naturalWidth,
+        m.naturalHeight,
+      ));
+      if (!pngBlob) {
+        try {
+          const shot = await operation.wait(send({ type: 'SP_SCREENSHOT', target: 'element' }, operation));
+          if (shot?.dataUrl) {
+            pngBlob = await operation.wait(mediaAssetToPngBlob(shot.dataUrl, m.naturalWidth, m.naturalHeight));
+          }
+        } catch {
+          operation.assertCurrent();
+        }
+      }
+      if (pngBlob) {
+        await operation.wait(navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]));
+        ok = true;
+      }
+    }
+  } catch {
+    operation.assertCurrent();
+  }
+  trackFeature({ feature: 'media', action: 'copy', media: m.kind, outcome: ok ? 'clipboard_completed' : 'clipboard_failed', ...(ok ? {} : { reason: 'rejected', error_code: 'clipboard_denied' }) });
+  if (ok) flashActionButton('copy-svg-markup', icon('check', 11) + ' Copied');
+  else showCaptureToast('error', 'Could not copy media asset to clipboard.');
 }
 function showCaptureToast(kind: 'success' | 'error', text: string) {
   captureToast = { kind, text };
@@ -2239,8 +2455,8 @@ function cancelComment() {
   if ((commentMode && !editingCommentId) || awaitingRegionDraw) {
     trackFeature({ feature: 'annotate', kind: regionCommentPending || awaitingRegionDraw ? 'region' : 'element', outcome: 'cancelled' });
   }
-  // If we're composing for a freshly-drawn region, drop it on the content side.
-  if (regionCommentPending) { void runInspectorAction(send({ type: 'SP_CANCEL_REGION_COMMENT' })); }
+  // If a region draw or freshly-drawn region box is active, drop it on the content side.
+  if (awaitingRegionDraw || regionCommentPending) { void send({ type: 'SP_CANCEL_REGION_COMMENT' }).catch(() => {}); }
   commentMode = false; commentText = ''; editingCommentId = null; viewingCommentId = null;
   commentDirty = false; regionCommentPending = false; awaitingRegionDraw = false; render();
 }
@@ -2480,6 +2696,52 @@ function dropZoneAt(target: HTMLElement, clientY: number): 'before' | 'inside' |
   return 'inside';
 }
 
+function openTokensDrawer(operation = beginInspectorOperation()) {
+  tokensOpen = true;
+  tokensFocusVar = null;
+  browser.storage?.session?.get?.(['dm-tokens-tab'])?.then((r: any) => {
+    const t = r?.['dm-tokens-tab'];
+    if (t === 'declared' || t === 'detected' || t === 'defined') tokensTab = t;
+    render();
+  });
+  designSystem = null;
+  void runInspectorAction(refreshDesignSystem(true, operation));
+  void runInspectorAction(refreshCustomPresets(operation));
+  render();
+}
+
+function closeTokensDrawer() {
+  tokensOpen = false;
+  tokensFocusVar = null;
+  render();
+}
+
+function toggleTokensDrawer() {
+  if (tokensOpen) closeTokensDrawer();
+  else openTokensDrawer();
+}
+
+function toggleOriginalPreview(wantOriginal = !previewingOriginal, operation = beginInspectorOperation()) {
+  if (wantOriginal) {
+    if (siteChangeCount() === 0 && !previewingOriginal) return;
+    void runInspectorAction(send({ type: 'SP_PREVIEW_ORIGINAL' }, operation).then(() => { previewingOriginal = true; render(); }));
+  } else {
+    void runInspectorAction(send({ type: 'SP_RESTORE_CHANGES' }, operation).then(() => { previewingOriginal = false; render(); }));
+  }
+}
+
+function switchTab(requested: Tab) {
+  if (tab === requested) return;
+  captureTabScroll();
+  pendingTabScrollRestore = tabScrollPositions[requested] ?? { top: 0, left: 0 };
+  tab = requested;
+  if (requested === 'layers') {
+    void runInspectorAction(refreshDomTree().then(() => scrollSelectedLayerIntoView()));
+  } else {
+    render();
+  }
+}
+
 /* ── Message handling ── */
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (sender.tab && ((myTabId != null && sender.tab.id !== myTabId) || (sender.frameId != null && sender.frameId !== 0)
@@ -2605,21 +2867,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       if (ta) ta.focus();
     }, 30);
   }
-  // Alt+1 / Alt+2 / Alt+3 from the page-side shortcut layer. We mirror
-  // the tab-click handler's side effects (scroll restore for the
-  // destination tab) by setting `pendingTabScrollRestore` before the
-  // re-render — same pattern the user's mouse-click tab switch uses.
+  // Alt+1 / Alt+2 / Alt+3 from the page-side shortcut layer.
   if (msg.type === 'SWITCH_TAB') {
     const requested = msg.tab as Tab | undefined;
-    if (requested && (requested === 'layers' || requested === 'design' || requested === 'changes') && tab !== requested) {
-      captureTabScroll();
-      pendingTabScrollRestore = tabScrollPositions[requested] ?? { top: 0, left: 0 };
-      tab = requested;
-      if (requested === 'layers') {
-        runInspectorAction(refreshDomTree().then(() => scrollSelectedLayerIntoView()));
-      } else {
-        render();
-      }
+    if (requested && (requested === 'layers' || requested === 'design' || requested === 'changes')) {
+      switchTab(requested);
     }
   }
   if (msg.type === 'STATE_UPDATE') {
@@ -2671,10 +2923,36 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   }
   if (msg.type === 'STYLE_OVERRIDE_ERROR') showCaptureToast('error', msg.error);
   if (msg.type === 'COMMENT_ERROR') showCaptureToast('error', msg.error || 'Comment was not saved. Please retry.');
-  if (msg.type === 'CHANGES_UPDATE') { if (typeof msg.routeEditingBlocked === 'boolean') routeEditingBlocked = msg.routeEditingBlocked; styleChanges = msg.styleChanges || styleChanges; textChanges = msg.textChanges || textChanges; domChanges = msg.domChanges || domChanges; comments = msg.comments || comments; tokenChanges = msg.tokenChanges || tokenChanges; componentContexts = msg.componentContexts || {}; if (msg.routeGroups) routeGroups = msg.routeGroups; render(); if (!msg.routeGroups) void runInspectorAction(refreshChanges()); }
+  if (msg.type === 'CHANGES_UPDATE') {
+    if (typeof msg.routeEditingBlocked === 'boolean') routeEditingBlocked = msg.routeEditingBlocked;
+    styleChanges = msg.styleChanges || styleChanges;
+    textChanges = msg.textChanges || textChanges;
+    domChanges = msg.domChanges || domChanges;
+    comments = msg.comments || comments;
+    tokenChanges = msg.tokenChanges || tokenChanges;
+    componentContexts = msg.componentContexts || {};
+    if (typeof msg.undoCount === 'number') undoCount = msg.undoCount;
+    if (typeof msg.redoCount === 'number') redoCount = msg.redoCount;
+    if (msg.info !== undefined) info = msg.info;
+    if (msg.routeGroups) routeGroups = msg.routeGroups;
+    render();
+    if (!msg.routeGroups) void runInspectorAction(refreshChanges());
+  }
   if (msg.type === 'AGENT_PRESENCE_UPDATE') {
     // Presence may arrive after INIT_STATE observed a still-opening transport.
     void runInspectorAction(refreshMcpStatus());
+  }
+  if (msg.type === 'REQUEST_SCREENSHOT') {
+    requestScreenshotDebounced();
+  }
+  if (msg.type === 'CLOSE_PANEL') {
+    closePanelFromShortcut();
+  }
+  if (msg.type === 'TOGGLE_TOKENS') {
+    toggleTokensDrawer();
+  }
+  if (msg.type === 'TOGGLE_ORIGINAL_PREVIEW') {
+    toggleOriginalPreview();
   }
 });
 
@@ -2874,6 +3152,57 @@ const SECTION_PROPS: Record<string, string[]> = {
   ],
 };
 
+const MOTION_INERT_DEFAULTS: Record<string, Set<string>> = {
+  transition: new Set(['none', 'all 0s ease 0s', '0s']),
+  transitionProperty: new Set(['all', 'none']),
+  transitionDuration: new Set(['0s', '0ms']),
+  transitionTimingFunction: new Set(['ease']),
+  transitionDelay: new Set(['0s', '0ms']),
+  transitionBehavior: new Set(['normal']),
+  animation: new Set(['none']),
+  animationName: new Set(['none']),
+  animationDuration: new Set(['0s', '0ms']),
+  animationTimingFunction: new Set(['ease']),
+  animationDelay: new Set(['0s', '0ms']),
+  animationIterationCount: new Set(['1']),
+  animationDirection: new Set(['normal']),
+  animationFillMode: new Set(['none']),
+  animationPlayState: new Set(['running']),
+  transform: new Set(['none']),
+  translate: new Set(['none', '0px', '0px 0px']),
+  rotate: new Set(['none', '0deg']),
+  scale: new Set(['none', '1']),
+  offsetPath: new Set(['none']),
+  offsetDistance: new Set(['0%', '0px']),
+  offsetRotate: new Set(['auto', '0deg']),
+  offsetAnchor: new Set(['auto']),
+  offsetPosition: new Set(['auto', 'normal']),
+  viewTransitionName: new Set(['none']),
+  viewTransitionClass: new Set(['none']),
+  animationTimeline: new Set(['auto', 'none']),
+  animationRange: new Set(['normal']),
+  scrollTimelineName: new Set(['none']),
+  scrollTimelineAxis: new Set(['block']),
+  viewTimelineName: new Set(['none']),
+  viewTimelineAxis: new Set(['block']),
+  viewTimelineInset: new Set(['auto']),
+  timelineScope: new Set(['none']),
+};
+
+function isActiveSectionChange(resetKey: string, c: { property: string; newValue?: string; oldValue?: string; state?: string }): boolean {
+  const nextVal = (c.newValue ?? '').trim();
+  if (!nextVal) return false;
+  if (c.oldValue !== undefined && nextVal === (c.oldValue ?? '').trim()) return false;
+  if (resetKey === 'motion' && !c.state) {
+    const inert = MOTION_INERT_DEFAULTS[c.property];
+    const oldTrim = (c.oldValue ?? '').trim();
+    if (inert && inert.has(nextVal) && (!oldTrim || inert.has(oldTrim))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /* ── Shared render helpers ── */
 function sec(title: string, iconName: keyof typeof icons, content: string, defaultOpen = true, actions = ''): string {
   const id = 'dm-sec-' + title.toLowerCase().replace(/[\s&]+/g, '-');
@@ -2882,16 +3211,34 @@ function sec(title: string, iconName: keyof typeof icons, content: string, defau
   const chevIcon = isOpen ? 'chevronDown' : 'chevronRight';
   const bodyClass = isOpen ? 'dm-section-body dm-expanded' : 'dm-section-body dm-collapsed';
   const bodyStyle = isOpen ? 'padding:0 14px 14px;max-height:2000px;' : 'padding:0 14px 0;max-height:0;';
-  // Per-section reset — only show when this section has a known property
-  // list AND there's at least one tracked change in that property set.
+  // Per-section edit count + reset — scope strictly to the currently selected
+  // element so untouched elements don't inherit another element's Reset icon.
   let resetBtn = '';
-  if (resetKey && SECTION_PROPS[resetKey]) {
+  let editCount = 0;
+  if (resetKey && SECTION_PROPS[resetKey] && info?.id) {
     const propSet = new Set(SECTION_PROPS[resetKey]);
-    const hasChanges = styleChanges.some(c => propSet.has(c.property));
-    if (hasChanges) {
+    const matchingChanges = styleChanges.filter(c =>
+      c.elementId === info!.id &&
+      (propSet.has(c.property) || (resetKey === 'motion' && !!c.state)) &&
+      isActiveSectionChange(resetKey, c)
+    );
+    // If the only remaining motion changes are base transition longhands
+    // (`transitionProperty`, `transitionDuration`, `transitionTimingFunction`, `transitionBehavior`)
+    // that were auto-seeded for a state trigger (Hover/Press/Focus/Appear) which has since been removed,
+    // and the raw Transition editor is not explicitly open, do not count orphaned curve defaults as active motion.
+    const hasStateVariantChanges = matchingChanges.some(c => !!c.state);
+    const TRANSITION_SEED_PROPS = new Set(['transitionProperty', 'transitionDuration', 'transitionTimingFunction', 'transitionBehavior']);
+    const effectiveChanges = (resetKey === 'motion' && !hasStateVariantChanges && !advancedOpen.motion)
+      ? matchingChanges.filter(c => !TRANSITION_SEED_PROPS.has(c.property))
+      : matchingChanges;
+    editCount = effectiveChanges.length;
+    if (editCount > 0) {
       resetBtn = '<button class="dm-section-action" data-dm-reset-section="' + escapeAttr(resetKey) + '" title="Reset ' + escapeAttr(title) + ' changes on this element" aria-label="Reset section">' + icon('rotateCcw', 11) + '</button>';
     }
   }
+  const editBadge = editCount > 0
+    ? '<span title="' + editCount + ' edited property' + (editCount === 1 ? '' : 's') + ' in ' + escapeAttr(title) + '" style="font-size:9px;padding:1px 5px;background:var(--dm-accent-bg);color:var(--dm-accent);border-radius:9999px;font-weight:600;line-height:1.2;">' + editCount + '</span>'
+    : '';
   // Action cluster sits between the title and the chevron. Per-section
   // header buttons (eye, +, advanced toggle) are passed in via `actions`
   // and reset is appended last so it always lives next to the chevron.
@@ -2901,7 +3248,7 @@ function sec(title: string, iconName: keyof typeof icons, content: string, defau
   return '<div style="border-bottom:1px solid var(--dm-separator);">' +
     '<div class="dm-section-header" data-dm-toggle-section="' + id + '" aria-expanded="' + isOpen + '" aria-label="' + title + ' section" style="display:flex;align-items:center;gap:8px;padding:10px 14px;cursor:pointer;user-select:none;">' +
     '<span style="color:var(--dm-text-muted);display:flex;align-items:center;">' + icon(iconName, 14) + '</span>' +
-    '<span style="font-size:11px;font-weight:600;color:var(--dm-text-secondary);flex:1;">' + title + '</span>' +
+    '<span style="font-size:11px;font-weight:600;color:var(--dm-text-secondary);flex:1;display:flex;align-items:center;gap:6px;">' + title + editBadge + '</span>' +
     actionCluster +
     '<span style="color:var(--dm-text-dim);display:flex;">' + icon(chevIcon as keyof typeof icons, 10) + '</span>' +
     '</div><div class="' + bodyClass + '" data-dm-section-body="' + id + '" style="' + bodyStyle + '">' + content + '</div></div>';
@@ -2937,12 +3284,12 @@ function opacityInput(value: string): string {
 // anything that rounds to zero at 4dp is really zero.
 function fmtNum(n: number): string {
   if (!isFinite(n)) return '0';
-  const rounded = Math.round(n * 10000) / 10000;
+  const rounded = Math.round(n * 100) / 100;
   return rounded === 0 ? '0' : String(rounded);
 }
 
 // Normalise corner-radius length tokens to at most two decimals — real
-// precision like `8.33px` is kept, `8.3336px` reads `8.34px`, and float noise
+// precision like `8.33px` is kept, `8.3336px` reads `8.33px`, and float noise
 // that resolved to `1.67772e-14px` (or the two-token elliptical form) collapses
 // to `0` instead of reaching the display formatter as scientific notation.
 // Non-numeric tokens (`auto`, `calc(...)`) pass through untouched.
@@ -2972,13 +3319,41 @@ function inp(label: string, prop: string, value: string, unit = 'px', badgeProp?
   const bp = badgeProp ?? prop;
   const badge = renderTokenBadge(bp);
   const overlays = renderTokenOverlays(bp);
-  const parsed = parseNumeric(value);
+  const authoredOverride = info?.id ? lastStyleChangeFor(info.id, prop) : null;
+  const rawInputVal = (authoredOverride || value || '').trim();
+  const isFormulaExpr = /^(?:calc|min|max|clamp|var)\s*\(/i.test(rawInputVal);
+  const computedRaw = (info?.computedStyles?.[prop] || '').trim();
+  const computedParsed = parseNumeric(computedRaw);
+  const computedFormatted = computedParsed ? fmtNum(computedParsed.num) + (computedParsed.unit || 'px') : computedRaw;
+  let extraBoxComputed = '';
+  if (/^(minWidth|maxWidth|width)$/i.test(prop) && info?.rect?.width != null) {
+    extraBoxComputed = fmtNum(info.rect.width) + 'px';
+  } else if (/^(minHeight|maxHeight|height)$/i.test(prop) && info?.rect?.height != null) {
+    extraBoxComputed = fmtNum(info.rect.height) + 'px';
+  } else if (prop === 'flexBasis' && info?.rect) {
+    const dir = (info?.computedStyles?.flexDirection || 'row').toLowerCase();
+    const dim = dir.startsWith('column') ? info.rect.height : info.rect.width;
+    if (dim != null) extraBoxComputed = fmtNum(dim) + 'px';
+  }
+  const parsed = isFormulaExpr && computedParsed ? computedParsed : parseNumeric(rawInputVal);
   if (!parsed) {
-    // Non-numeric (e.g. `auto`, `inherit`) — render raw, no unit chip.
+    // Non-numeric (e.g. `auto`, `none`, `normal`, `inherit`) — render raw, no unit chip.
+    let hoverTip = '';
+    if (computedFormatted && computedFormatted !== rawInputVal) {
+      hoverTip = 'Computed: ' + computedFormatted + (extraBoxComputed && extraBoxComputed !== computedFormatted ? ' (size: ' + extraBoxComputed + ')' : '');
+    } else if ((rawInputVal === 'auto' || rawInputVal === 'none' || rawInputVal === 'normal') && (computedFormatted || extraBoxComputed)) {
+      const primary = extraBoxComputed || computedFormatted;
+      hoverTip = 'Computed: ' + primary + (computedFormatted && computedFormatted !== primary ? ' (' + computedFormatted + ')' : '');
+    } else if (rawInputVal && rawInputVal.length > 10) {
+      hoverTip = rawInputVal;
+    }
+    const tipAttrs = hoverTip
+      ? ' data-dm-tip="' + escapeAttr(hoverTip) + '" title="' + escapeAttr(hoverTip) + '"'
+      : '';
     return '<div class="dm-field">' +
       (label ? '<label class="dm-field-label">' + label + '</label>' : '') +
-      '<div class="dm-input-shell">' +
-      '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '"' + (prop === 'zIndex' ? ' data-dm-numeric="1" data-dm-unit="" inputmode="decimal"' : '') + ' value="' + escapeAttr(value) + '"/>' +
+      '<div class="dm-input-shell"' + tipAttrs + '>' +
+      '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '"' + (prop === 'zIndex' ? ' data-dm-numeric="1" data-dm-unit="" inputmode="decimal"' : '') + ' value="' + escapeAttr(rawInputVal) + '"' + tipAttrs + '/>' +
       badge +
       '</div>' + overlays + '</div>';
   }
@@ -2987,16 +3362,22 @@ function inp(label: string, prop: string, value: string, unit = 'px', badgeProp?
   // value (the source unit matters more than the caller's hint `unit`).
   const usePxConversion = sourceUnit === 'px' && inputUnit === 'rem';
   const displayVal = usePxConversion
-    ? String(Math.round((parsed.num / remRootPx) * 10000) / 10000)
-    : String(parsed.num);
+    ? fmtNum(parsed.num / remRootPx)
+    : fmtNum(parsed.num);
   const displayUnit = usePxConversion ? 'rem' : sourceUnit;
   const writeUnit = displayUnit;
+  const hoverTip = computedFormatted
+    ? 'Computed: ' + computedFormatted + (isFormulaExpr ? ' (' + rawInputVal + ')' : '')
+    : (isFormulaExpr ? rawInputVal : '');
+  const tipAttrs = hoverTip
+    ? ' data-dm-tip="' + escapeAttr(hoverTip) + '" title="' + escapeAttr(hoverTip) + '"'
+    : '';
   return '<div class="dm-field">' +
     (label ? '<label class="dm-field-label">' + label + '</label>' : '') +
-    '<div class="dm-input-shell">' +
-    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(writeUnit) + '" inputmode="decimal" value="' + escapeAttr(displayVal) + '"/>' +
+    '<div class="dm-input-shell"' + tipAttrs + '>' +
+    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(writeUnit) + '" inputmode="decimal" value="' + escapeAttr(displayVal) + '"' + tipAttrs + '/>' +
     badge +
-    '<span class="dm-input-unit">' + displayUnit + '</span>' +
+    '<span class="dm-input-unit"' + tipAttrs + '>' + displayUnit + '</span>' +
     '</div>' + overlays + '</div>';
 }
 
@@ -3067,64 +3448,78 @@ function tokenGroupForProp(prop: string): TokenGroup {
   return 'other';
 }
 
-// The badge pill rendered inside a field's input shell. Compact mode
-// (narrow numeric fields) shows the token diamond only; full mode shows
-// the shortened var name. Click opens the badge menu.
-function renderTokenBadge(prop: string, compact = true): string {
+// Inline token badge/bind pill rendered inside a field. Bound props show ◆ + var name;
+// unbound props show a subtle ◇ variable trigger when matching site tokens exist.
+// One click opens the searchable token switcher directly (Figma/Framer style).
+function renderTokenBadge(prop: string, compact = true, bindProp = prop): string {
   const tok = tokenForProp(prop);
-  if (!tok) return '';
+  if (!tok) {
+    const group = tokenGroupForProp(prop);
+    if (compact && group !== 'colour') return '';
+    if (!designTokens.some(t => t.group === group)) return '';
+    const open = tokensDropdownProp === bindProp || tokenPickerProp === bindProp;
+    return '<button type="button" class="dm-token-badge dm-token-bind' + (open ? ' dm-token-badge-open' : '') + '" data-dm-token-bind="' + escapeAttr(bindProp) + '" title="Bind token" style="opacity:' + (open ? '1' : '0.65') + ';">◇</button>';
+  }
   const short = tok.cssVar.replace(/^--(cds|mdc|md|mui|bs|p|radix)-/, '').replace(/^--/, '');
-  const open = tokenBadgeMenuProp === prop || tokenPickerProp === prop;
-  return '<button type="button" class="dm-token-badge' + (open ? ' dm-token-badge-open' : '') + '" data-dm-token-badge="' + escapeAttr(prop) + '" title="var(' + escapeAttr(tok.cssVar) + ')">' +
+  const open = tokenBadgeMenuProp === prop || tokenPickerProp === prop || tokensDropdownProp === prop || tokensDropdownProp === bindProp;
+  return '<button type="button" class="dm-token-badge' + (open ? ' dm-token-badge-open' : '') + '" data-dm-token-badge="' + escapeAttr(prop) + '" data-dm-bind-prop="' + escapeAttr(bindProp) + '" title="var(' + escapeAttr(tok.cssVar) + ') · Click to switch token">' +
     '◆' + (compact ? '' : '<span class="dm-token-badge-name">' + escapeAttr(short) + '</span>') +
     '</button>';
 }
 
-// Swap-token dropdown for non-color groups (colors reuse the site-colour
-// dropdown). Same visual pattern as renderTokensDropdown.
+function renderInlineTokenHeader(realProp: string, groupLabel: string, totalCount: number): string {
+  const tok = tokenForProp(realProp);
+  const topRow = tok
+    ? '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px 4px;border-bottom:1px solid var(--dm-separator);">' +
+        '<div style="min-width:0;flex:1;">' +
+          '<div style="font-size:10px;font-weight:600;color:var(--dm-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">var(' + escapeAttr(tok.cssVar) + ')</div>' +
+          (tok.scope !== ':root' ? '<div style="font-size:9px;color:var(--dm-text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">via ' + escapeAttr(tok.scope) + '</div>' : '') +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:2px;flex-shrink:0;">' +
+          '<button type="button" data-dm-token-action="edit" data-dm-token-prop="' + escapeAttr(realProp) + '" data-dm-token-var="' + escapeAttr(tok.cssVar) + '" data-dm-token-scope="' + escapeAttr(tok.scope) + '" title="Edit token value globally" style="padding:3px 5px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;display:flex;align-items:center;gap:3px;font-size:9px;font-family:inherit;">' + icon('pencil', 10) + ' Edit</button>' +
+          '<button type="button" data-dm-token-action="detach" data-dm-token-prop="' + escapeAttr(realProp) + '" data-dm-token-var="' + escapeAttr(tok.cssVar) + '" data-dm-token-scope="' + escapeAttr(tok.scope) + '" title="Detach to literal value" style="padding:3px 5px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;display:flex;align-items:center;gap:3px;font-size:9px;font-family:inherit;">' + icon('x', 10) + ' Detach</button>' +
+        '</div>' +
+      '</div>'
+    : '<div style="padding:6px 8px 4px;font-size:9px;color:var(--dm-text-dim);text-transform:uppercase;letter-spacing:0.4px;">' + escapeAttr(groupLabel) + ' (' + totalCount + ')</div>';
+  const searchBar = totalCount > 4
+    ? '<div style="padding:4px 8px 6px;border-bottom:1px solid var(--dm-separator);">' +
+        '<input type="text" data-dm-inline-token-search placeholder="Search tokens…" value="' + escapeAttr(inlineTokenSearch) + '" style="width:100%;padding:4px 7px;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:4px;color:var(--dm-text);font-size:10px;font-family:inherit;outline:none;box-sizing:border-box;"/>' +
+      '</div>'
+    : '';
+  return topRow + searchBar;
+}
+
+// Searchable token switcher for non-color groups.
 function renderTokenPicker(prop: string): string {
   const group = tokenGroupForProp(prop);
-  const tokens = designTokens.filter(t => t.group === group);
+  const allTokens = designTokens.filter(t => t.group === group);
+  const q = inlineTokenSearch.trim().toLowerCase();
+  const tokens = q
+    ? allTokens.filter(t => t.cssVar.toLowerCase().includes(q) || (t.resolvedValue || t.value).toLowerCase().includes(q))
+    : allTokens;
   const current = tokenForProp(prop)?.cssVar;
   const rows = tokens.length > 0
     ? tokens.map(t => {
         const display = (t.resolvedValue || t.value).trim();
         const isCurrent = t.cssVar === current;
-        // Name over value, each on its own line so a long token name and a
-        // long value (e.g. calc(…)) both stay readable; full text on hover.
-        return '<button data-dm-pick-token="' + escapeAttr('var(' + t.cssVar + ')') + '" data-dm-pick-prop="' + escapeAttr(prop) + '" title="' + escapeAttr(t.cssVar + ' = ' + display) + '" style="width:100%;display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:6px 10px;background:' + (isCurrent ? 'var(--dm-accent-bg)' : 'transparent') + ';border:none;cursor:pointer;text-align:left;font-family:inherit;color:var(--dm-text);">' +
-          '<span style="max-width:100%;font-size:10px;font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(t.cssVar) + '</span>' +
-          '<span style="max-width:100%;font-size:9px;color:var(--dm-text-dim);font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(display) + '</span>' +
+        return '<button data-dm-pick-token="' + escapeAttr('var(' + t.cssVar + ')') + '" data-dm-pick-prop="' + escapeAttr(prop) + '" title="' + escapeAttr(t.cssVar + ' = ' + display) + '" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:' + (isCurrent ? 'var(--dm-accent-bg)' : 'transparent') + ';border:none;cursor:pointer;text-align:left;font-family:inherit;color:var(--dm-text);">' +
+          '<span style="min-width:0;display:flex;flex-direction:column;gap:2px;">' +
+            '<span style="max-width:100%;font-size:10px;font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(t.cssVar) + '</span>' +
+            '<span style="max-width:100%;font-size:9px;color:var(--dm-text-dim);font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(display) + '</span>' +
+          '</span>' +
+          (isCurrent ? '<span style="color:var(--dm-accent);display:flex;flex-shrink:0;">' + icon('check', 10) + '</span>' : '') +
           '</button>';
       }).join('')
-    : '<div style="padding:12px;font-size:10px;color:var(--dm-text-dim);text-align:center;">No ' + group + ' tokens on this page.</div>';
-  return '<div data-dm-token-picker="' + escapeAttr(prop) + '" data-dm-token-popover="stretch" style="position:fixed;z-index:60;visibility:hidden;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:6px;max-height:240px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,0.18);padding:4px 0;">' +
-    '<div style="padding:6px 8px 4px;font-size:9px;color:var(--dm-text-dim);text-transform:uppercase;letter-spacing:0.4px;">Site tokens (' + tokens.length + ')</div>' + rows +
+    : '<div style="padding:12px;font-size:10px;color:var(--dm-text-dim);text-align:center;">' + (q ? 'No matching tokens' : 'No ' + group + ' tokens on this page.') + '</div>';
+  return '<div data-dm-token-picker="' + escapeAttr(prop) + '" data-dm-token-popover="stretch" style="position:fixed;z-index:60;visibility:hidden;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:6px;max-height:260px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,0.22);padding:0 0 4px;">' +
+    renderInlineTokenHeader(prop, 'Site tokens', allTokens.length) + rows +
     '</div>';
 }
 
-// Badge menu + swap picker, absolutely positioned inside the field.
-// Rendered by every field that renders a badge.
+// Inline token picker overlay for non-color fields when activated directly via ◆ / ◇.
 function renderTokenOverlays(prop: string): string {
-  const tok = tokenForProp(prop);
-  if (!tok) return '';
   if (tokenPickerProp === prop) return renderTokenPicker(prop);
-  if (tokenBadgeMenuProp !== prop) return '';
-  const item = (action: string, label: string) =>
-    '<button data-dm-token-action="' + action + '" data-dm-token-prop="' + escapeAttr(prop) + '" data-dm-token-var="' + escapeAttr(tok.cssVar) + '" data-dm-token-scope="' + escapeAttr(tok.scope) + '" style="width:100%;display:block;padding:6px 10px;background:transparent;border:none;cursor:pointer;text-align:left;font-family:inherit;font-size:11px;color:var(--dm-text);">' + label + '</button>';
-  // The scope line matters: it's where an edit to this token has to land
-  // for this element to change.
-  const scopeLine = tok.scope !== ':root'
-    ? '<div style="padding:0 10px 6px;font-size:9px;color:var(--dm-text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">via <span style="font-family:inherit;">' + escapeAttr(tok.scope) + '</span></div>'
-    : '';
-  return '<div data-dm-token-menu="' + escapeAttr(prop) + '" data-dm-token-popover="right" style="position:fixed;z-index:60;visibility:hidden;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:6px;box-shadow:0 4px 16px rgba(0,0,0,0.18);padding:4px 0;min-width:180px;">' +
-    '<div style="padding:5px 10px 3px;font-size:9px;color:var(--dm-text-dim);font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">var(' + escapeAttr(tok.cssVar) + ')</div>' +
-    scopeLine +
-    '<div style="border-bottom:1px solid var(--dm-separator);margin-bottom:3px;"></div>' +
-    item('swap', 'Swap token…') +
-    item('edit', 'Edit token globally') +
-    item('detach', 'Detach from token') +
-    '</div>';
+  return '';
 }
 
 // Multi-var shadow chip (Effects section). A compound shadow composed from
@@ -3169,27 +3564,32 @@ function sizeInput(label: string, prop: 'width' | 'height', resolvedValue: strin
   }
   const hint = view.computedHint;
   const isFixed = mode === 'fixed' && view.editable;
-  const readonlyTitle = !view.known
-    ? 'Authored size unknown — computed ' + hint
-    : 'Authored ' + (view.authoredText || mode) + ' · computed ' + hint;
+  const hoverComputedTip = hint
+    ? (!view.known
+        ? 'Authored size unknown — Computed: ' + hint
+        : 'Computed: ' + hint + (view.authoredText && view.authoredText !== hint ? ' (' + view.authoredText + ')' : ''))
+    : '';
+  const tipAttrs = hoverComputedTip
+    ? ' data-dm-tip="' + escapeAttr(hoverComputedTip) + '" title="' + escapeAttr(hoverComputedTip) + '"'
+    : '';
   const valueCell = isFixed
-    ? '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(writeUnit) + '" inputmode="decimal" value="' + escapeAttr(displayValue) + '" title="' + escapeAttr(readonlyTitle) + '"/>'
-    : '<span class="dm-input-readonly" data-dm-size-readonly="' + prop + '" data-dm-size-authored="' + escapeAttr(view.authoredText || '') + '" title="' + escapeAttr(readonlyTitle) + '">' + escapeAttr(displayValue) + '</span>';
+    ? '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(writeUnit) + '" inputmode="decimal" value="' + escapeAttr(displayValue) + '"' + tipAttrs + '/>'
+    : '<span class="dm-input-readonly" data-dm-size-readonly="' + prop + '" data-dm-size-authored="' + escapeAttr(view.authoredText || '') + '"' + tipAttrs + '>' + escapeAttr(displayValue) + '</span>';
   const unitLabel = isFixed ? displayUnit : '';
   return '<div class="dm-field">' +
     '<label class="dm-field-label">' + label + '</label>' +
-    '<div class="dm-input-shell">' +
+    '<div class="dm-input-shell" data-dm-computed-size="' + prop + '"' + tipAttrs + '>' +
     valueCell +
     renderTokenBadge(prop) +
-    '<span class="dm-input-unit" title="' + escapeAttr(hint ? 'Computed ' + hint : '') + '">' + escapeAttr(unitLabel) + '</span>' +
-    '<select class="dm-size-mode" data-dm-size-mode="' + prop + '" title="Size mode" aria-label="' + label + ' size mode">' +
+    '<span class="dm-input-unit"' + tipAttrs + '>' + escapeAttr(unitLabel) + '</span>' +
+    '<select class="dm-size-mode" data-dm-size-mode="' + prop + '"' + (hoverComputedTip ? ' data-dm-tip="' + escapeAttr(hoverComputedTip) + '" title="' + escapeAttr('Size mode · ' + hoverComputedTip) + '"' : ' title="Size mode"') + ' aria-label="' + label + ' size mode">' +
       (mode === 'unknown' ? '<option value="unknown" selected>—</option>' : '') +
       '<option value="fixed"' + (mode === 'fixed' ? ' selected' : '') + '>Fixed</option>' +
       '<option value="hug"' + (mode === 'hug' ? ' selected' : '') + '>Hug</option>' +
       '<option value="fill"' + (mode === 'fill' ? ' selected' : '') + '>Fill</option>' +
       '<option value="auto"' + (mode === 'auto' ? ' selected' : '') + '>Auto</option>' +
     '</select>' +
-    '</div>' + (hint ? '<span data-dm-computed-size="' + prop + '" style="display:block;font-size:9px;color:var(--dm-text-muted);padding-top:3px;">Computed: ' + escapeAttr(hint) + '</span>' : '') + renderTokenOverlays(prop) + '</div>';
+    '</div>' + renderTokenOverlays(prop) + '</div>';
 }
 
 // Which distribution property a gap field's "Auto" mode drives. The visible
@@ -3220,19 +3620,30 @@ function gapInput(label: string, field: 'col' | 'row', s: Record<string, string>
   const rawGap = s[prop] || '';
   const fixedVal = rawGap === 'normal' ? '' : rawGap;
   const formatted = formatPxValueForDisplay(fixedVal || '0');
-  const measured = field === 'col' ? info?.childGap?.col : info?.childGap?.row;
-  const autoDisplay = (measured === null || measured === undefined) ? '—' : String(measured);
+  const measuredRaw = field === 'col' ? info?.childGap?.col : info?.childGap?.row;
+  const measured = (typeof measuredRaw === 'number' && Number.isFinite(measuredRaw))
+    ? Math.round(measuredRaw * 100) / 100
+    : null;
+  const autoDisplay = measured === null ? '—' : String(measured);
+  const parsedFixed = parseNumeric(fixedVal || '0px');
+  const computedGapPx = measured !== null
+    ? `${measured}px`
+    : (parsedFixed ? `${parsedFixed.num}${parsedFixed.unit || 'px'}` : '0px');
+  const gapHoverTip = isFixed
+    ? `Computed: ${computedGapPx}`
+    : `Computed: ${computedGapPx} (Auto / space-between)`;
+  const gapTipAttrs = ' data-dm-tip="' + escapeAttr(gapHoverTip) + '" title="' + escapeAttr(gapHoverTip) + '"';
   const labelHtml = '<label style="display:flex;align-items:center;gap:4px;font-size:10px;color:var(--dm-text-muted);text-transform:uppercase;letter-spacing:0.4px;">' + icon(iconName, 11) + ' ' + label + '</label>';
   const valueCell = isFixed
-    ? '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" data-dm-kw="normal" inputmode="decimal" placeholder="0" value="' + escapeAttr(fixedVal ? formatted.display : '') + '"/>'
-    : '<span class="dm-input-readonly" data-dm-gap-readonly="' + prop + '" title="Auto (space-between) — switch to Fixed to enter a value">' + escapeAttr(autoDisplay) + '</span>';
+    ? '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" data-dm-kw="normal" inputmode="decimal" placeholder="0" value="' + escapeAttr(fixedVal ? formatted.display : '') + '"' + gapTipAttrs + '/>'
+    : '<span class="dm-input-readonly" data-dm-gap-readonly="' + prop + '"' + gapTipAttrs + '>' + escapeAttr(autoDisplay) + '</span>';
   const unit = isFixed && fixedVal ? formatted.unit : 'px';
   return '<div class="dm-field">' + labelHtml +
-    '<div class="dm-input-shell">' +
+    '<div class="dm-input-shell"' + gapTipAttrs + '>' +
     valueCell +
     renderTokenBadge(prop) +
     '<span class="dm-input-unit">' + unit + '</span>' +
-    '<select class="dm-size-mode" data-dm-gap-mode="' + field + '" title="Gap mode" aria-label="' + label + ' mode">' +
+    '<select class="dm-size-mode" data-dm-gap-mode="' + field + '"' + gapTipAttrs + ' aria-label="' + label + ' mode">' +
       '<option value="fixed"' + (mode === 'fixed' ? ' selected' : '') + '>Fixed</option>' +
       '<option value="auto"' + (mode === 'auto' ? ' selected' : '') + '>Auto</option>' +
     '</select>' +
@@ -3254,13 +3665,25 @@ function inpKw(label: string, prop: string, value: string, unit: string, keyword
   const displayVal = isKeyword ? '' : (isLineHeight ? value : (parsed ? String(parsed.num) : value));
   const displayUnit = isLineHeight ? '' : (parsed ? (parsed.unit || unit) : (isKeyword ? unit : ''));
   const placeholder = isKeyword ? '0' : '';
+  const computedRaw = (info?.computedStyles?.[prop] || '').trim();
+  const computedParsed = parseNumeric(computedRaw);
+  let computedFormatted = computedParsed ? fmtNum(computedParsed.num) + (computedParsed.unit || 'px') : computedRaw;
+  if (isLineHeight && (!computedFormatted || computedFormatted === 'normal')) {
+    const fsParsed = parseNumeric((info?.computedStyles?.fontSize || '').trim());
+    if (fsParsed) computedFormatted = fmtNum(fsParsed.num * 1.2) + (fsParsed.unit || 'px') + ' (normal)';
+  } else if (prop === 'letterSpacing' && (!computedFormatted || computedFormatted === 'normal')) {
+    computedFormatted = '0px (normal)';
+  }
+  const hoverTip = computedFormatted ? 'Computed: ' + computedFormatted : '';
+  const tipAttrs = hoverTip ? ' data-dm-tip="' + escapeAttr(hoverTip) + '" title="' + escapeAttr(hoverTip) + '"' : '';
   const keywordChip = isKeyword
-    ? '<span class="dm-input-unit dm-input-unit-faint">(' + keyword.charAt(0).toUpperCase() + keyword.slice(1) + ')</span>'
-    : (displayUnit ? '<span class="dm-input-unit">' + displayUnit + '</span>' : '');
+    ? '<span class="dm-input-unit dm-input-unit-faint"' + tipAttrs + '>(' + keyword.charAt(0).toUpperCase() + keyword.slice(1) + ')</span>'
+    : (displayUnit ? '<span class="dm-input-unit"' + tipAttrs + '>' + displayUnit + '</span>' : '');
+  const lineHeightTitle = hoverTip || 'Unitless multiplier (1.5), length (24px), or normal';
   return '<div class="dm-field">' +
     (label ? '<label class="dm-field-label">' + label + '</label>' : '') +
-    '<div class="dm-input-shell">' +
-    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '"' + (isLineHeight ? ' aria-label="Line height" title="Unitless multiplier (1.5), length (24px), or normal"' : ' data-dm-numeric="1" data-dm-unit="' + escapeAttr(unit) + '" inputmode="decimal"') + ' data-dm-kw="' + escapeAttr(keyword) + '" placeholder="' + placeholder + '" value="' + escapeAttr(displayVal) + '"/>' +
+    '<div class="dm-input-shell"' + tipAttrs + '>' +
+    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '"' + (isLineHeight ? ' aria-label="Line height"' + (hoverTip ? ' data-dm-tip="' + escapeAttr(hoverTip) + '"' : '') + ' title="' + escapeAttr(lineHeightTitle) + '"' : ' data-dm-numeric="1" data-dm-unit="' + escapeAttr(unit) + '" inputmode="decimal"' + tipAttrs) + ' data-dm-kw="' + escapeAttr(keyword) + '" placeholder="' + placeholder + '" value="' + escapeAttr(displayVal) + '"/>' +
     renderTokenBadge(prop) +
     keywordChip +
     '</div>' + renderTokenOverlays(prop) + '</div>';
@@ -3322,7 +3745,8 @@ function parseColorRgb(value: string): [number, number, number] | null {
   }
   const m = v.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
   if (m) return [+m[1], +m[2], +m[3]];
-  return null;
+  const any = parseCssColorAny(v);
+  return any ? [any[0], any[1], any[2]] : null;
 }
 
 function rgbToHexStr(r: number, g: number, b: number): string {
@@ -3382,7 +3806,7 @@ type ContrastContext = {
 const normaliseColourCache = new Map<string, Rgba | null>();
 let probeCanvasCtx: CanvasRenderingContext2D | null = null;
 function normaliseToRgba(value: string): Rgba | null {
-  const fast = parseRgba(value);
+  const fast = parseCssColorAny(value) || parseRgba(value);
   if (fast) return fast;
   const lowered = value.trim().toLowerCase();
   if (lowered.startsWith('oklab(')) {
@@ -3564,7 +3988,8 @@ function renderContrastRow(prop: string, value: string): string {
 // hex/R/G/B inputs. All interaction wires through `data-dm-color-*`
 // attributes that the input + pointer handlers below recognize.
 function renderInlineColorPicker(prop: string, value: string, compact = false): string {
-  const rgb = parseColorRgb(value) || [0, 0, 0];
+  const resolvedColor = normaliseToRgba(value);
+  const rgb = resolvedColor ? [resolvedColor[0], resolvedColor[1], resolvedColor[2]] as [number, number, number] : (parseColorRgb(value) || [0, 0, 0]);
   const [r, g, b] = rgb;
   const [h, s, v] = rgbToHsv(r, g, b);
   const hueColor = `hsl(${h.toFixed(1)}, 100%, 50%)`;
@@ -3572,7 +3997,8 @@ function renderInlineColorPicker(prop: string, value: string, compact = false): 
   const svY = ((1 - v) * 100).toFixed(1);
   const hueX = (h / 360 * 100).toFixed(1);
   const hex = rgbToHexStr(r, g, b);
-  const swatchBg = formatColorForDisplay(value) || hex;
+  const swatchBg = safeCssColor(value) || formatColorForDisplay(value) || hex;
+  const isTokenColor = !!decodeTokenColorProp(prop);
   // The heavy HSV surface (saturation/value square, hue slider, numeric
   // channels) is a "Custom colour" sub-view, collapsed by default so the
   // panel opens as a compact solid picker — swatch + hex + eyedropper, with
@@ -3619,7 +4045,7 @@ function renderInlineColorPicker(prop: string, value: string, compact = false): 
   return (
     // Contrast checker — pairs the edited colour against the element's
     // effective background (or its text colour when the prop is a fill).
-    (compact ? '' : renderContrastRow(prop, value)) +
+    (compact || isTokenColor ? '' : renderContrastRow(prop, value)) +
     // Essentials row (always visible): live swatch, hex field (focused on
     // open), colour sampler, and the HEX/RGB/HSL format cycle.
     '<div style="display:flex;align-items:flex-end;gap:6px;">' +
@@ -3730,22 +4156,29 @@ function renderFontFamilyPicker(currentValue: string): string {
 // the picker and its value inputs. For colours that aren't page content —
 // e.g. layout-guide overlays — WCAG pairing and design tokens are noise.
 function renderColorPanel(prop: string, value: string, compact = false): string {
-  const hex = rgbToHex(value);
-  const colorTokens = designTokens.filter(t => t.group === 'colour');
+  const tokenColor = decodeTokenColorProp(prop);
+  const resolved = normaliseToRgba(value);
+  const hex = resolved ? rgbToHexStr(resolved[0], resolved[1], resolved[2]) : rgbToHex(value);
+  const sourceTokens = (tokenColor && designSystem?.tokens.length ? designSystem.tokens : designTokens)
+    .filter(t => t.group === 'colour' && (!tokenColor || t.cssVar !== tokenColor.cssVar));
   const q = colorPickerSearch.toLowerCase();
   const filteredTokens = q
-    ? colorTokens.filter(t => t.cssVar.toLowerCase().includes(q) || (t.resolvedValue || t.value).toLowerCase().includes(q))
-    : colorTokens;
-  return '<div data-dm-color-popover="' + prop + '" style="margin-top:6px;background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);border-radius:6px;max-height:520px;overflow-y:auto;">' +
+    ? sourceTokens.filter(t => t.cssVar.toLowerCase().includes(q) || (t.resolvedValue || t.value).toLowerCase().includes(q))
+    : sourceTokens;
+  return '<div data-dm-color-popover="' + escapeAttr(prop) + '" style="margin-top:6px;background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);border-radius:6px;max-height:520px;overflow-y:auto;">' +
     '<div style="padding:10px;' + (compact ? '' : 'border-bottom:1px solid var(--dm-separator);') + '">' +
     renderInlineColorPicker(prop, value, compact) +
     '</div>' +
     (compact ? '' : filteredTokens.length > 0
-      ? '<div style="padding:6px 8px 4px;font-size:9px;color:var(--dm-text-dim);text-transform:uppercase;letter-spacing:0.4px;">Site Colors (' + filteredTokens.length + ')</div>' +
+      ? '<div style="padding:6px 8px 4px;font-size:9px;color:var(--dm-text-dim);text-transform:uppercase;letter-spacing:0.4px;">' + (tokenColor ? 'Link to token (' + filteredTokens.length + ')' : 'Site Colors (' + filteredTokens.length + ')') + '</div>' +
         filteredTokens.map(t => {
           const tokenVal = (t.resolvedValue || t.value).trim();
-          const tokenHex = rgbToHex(tokenVal);
-          const tokenDisplay = formatTokenForDisplay(tokenVal);
+          const tokRgba = normaliseToRgba(tokenVal);
+          const tokenHex = tokRgba ? rgbToHexStr(tokRgba[0], tokRgba[1], tokRgba[2]) : rgbToHex(tokenVal);
+          const formattedTok = tokRgba ? formatRgbaDisplay(tokRgba, colorFormat) : null;
+          const tokenDisplay = formattedTok
+            ? formattedTok.text + (formattedTok.alphaPct != null ? ' · ' + formattedTok.alphaPct + '%' : '')
+            : formatTokenForDisplay(tokenVal);
           const isCurrent = tokenVal === value || tokenHex === hex || ('var(' + t.cssVar + ')') === value;
           return '<button data-dm-pick-color="' + escapeAttr('var(' + t.cssVar + ')') + '" data-dm-pick-prop="' + escapeAttr(prop) + '" style="width:100%;display:flex;align-items:center;gap:8px;padding:5px 8px;background:' + (isCurrent ? 'var(--dm-accent-bg)' : 'transparent') + ';border:none;border-radius:0;cursor:pointer;text-align:left;font-family:inherit;color:var(--dm-text);">' +
             '<span style="width:14px;height:14px;border-radius:3px;background:' + safeCssColor(tokenVal) + ';border:1px solid var(--dm-separator);flex-shrink:0;"></span>' +
@@ -3761,23 +4194,34 @@ function renderColorPanel(prop: string, value: string, compact = false): string 
 // hex input — clicking into the input pops up just the site-colour list
 // (not the full HSV picker), so users can apply a token without opening
 // the full panel.
-function renderTokensDropdown(prop: string, value: string): string {
+function renderTokensDropdown(prop: string, value: string, realProp = prop): string {
   const hex = rgbToHex(value);
-  const colorTokens = designTokens.filter(t => t.group === 'colour');
-  if (colorTokens.length === 0) return '';
-  return '<div data-dm-tokens-dropdown="' + prop + '" data-dm-token-popover="stretch" style="position:fixed;z-index:60;visibility:hidden;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:6px;max-height:240px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,0.18);padding:4px 0;">' +
-    '<div style="padding:6px 8px 4px;font-size:9px;color:var(--dm-text-dim);text-transform:uppercase;letter-spacing:0.4px;">Site colours (' + colorTokens.length + ')</div>' +
-    colorTokens.map(t => {
-      const tokenVal = (t.resolvedValue || t.value).trim();
-      const tokenHex = rgbToHex(tokenVal);
-      const isCurrent = tokenVal === value || tokenHex === hex || ('var(' + t.cssVar + ')') === value;
-      const tokenDisplay = formatTokenForDisplay(tokenVal);
-      return '<button data-dm-pick-color="' + escapeAttr('var(' + t.cssVar + ')') + '" data-dm-pick-prop="' + escapeAttr(prop) + '" title="' + escapeAttr(t.cssVar + ' = ' + tokenDisplay) + '" style="width:100%;display:flex;align-items:center;gap:8px;padding:5px 8px;background:' + (isCurrent ? 'var(--dm-accent-bg)' : 'transparent') + ';border:none;cursor:pointer;text-align:left;font-family:inherit;color:var(--dm-text);">' +
-        '<span style="width:14px;height:14px;border-radius:3px;background:' + escapeAttr(tokenVal) + ';border:1px solid var(--dm-separator);flex-shrink:0;"></span>' +
-        '<span style="flex:1;min-width:0;font-size:10px;font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(t.cssVar) + '</span>' +
-        '<span style="font-size:9px;color:var(--dm-text-dim);font-family:inherit;flex-shrink:0;max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(tokenDisplay) + '</span>' +
-        '</button>';
-    }).join('') +
+  const allColorTokens = designTokens.filter(t => t.group === 'colour');
+  if (allColorTokens.length === 0) return '';
+  const q = inlineTokenSearch.trim().toLowerCase();
+  const colorTokens = q
+    ? allColorTokens.filter(t => t.cssVar.toLowerCase().includes(q) || (t.resolvedValue || t.value).toLowerCase().includes(q))
+    : allColorTokens;
+  const boundVar = tokenForProp(realProp)?.cssVar;
+  const rows = colorTokens.length > 0
+    ? colorTokens.map(t => {
+        const tokenVal = (t.resolvedValue || t.value).trim();
+        const tokenHex = rgbToHex(tokenVal);
+        const isCurrent = boundVar
+          ? t.cssVar === boundVar
+          : (tokenVal === value || tokenHex === hex || ('var(' + t.cssVar + ')') === value);
+        const tokenDisplay = formatTokenForDisplay(tokenVal);
+        return '<button data-dm-pick-color="' + escapeAttr('var(' + t.cssVar + ')') + '" data-dm-pick-prop="' + escapeAttr(prop) + '" title="' + escapeAttr(t.cssVar + ' = ' + tokenDisplay) + '" style="width:100%;display:flex;align-items:center;gap:8px;padding:5px 8px;background:' + (isCurrent ? 'var(--dm-accent-bg)' : 'transparent') + ';border:none;cursor:pointer;text-align:left;font-family:inherit;color:var(--dm-text);">' +
+          '<span style="width:14px;height:14px;border-radius:3px;background:' + escapeAttr(tokenVal) + ';border:1px solid var(--dm-separator);flex-shrink:0;"></span>' +
+          '<span style="flex:1;min-width:0;font-size:10px;font-family:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(t.cssVar) + '</span>' +
+          '<span style="font-size:9px;color:var(--dm-text-dim);font-family:inherit;flex-shrink:0;max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(tokenDisplay) + '</span>' +
+          (isCurrent ? '<span style="color:var(--dm-accent);display:flex;flex-shrink:0;">' + icon('check', 10) + '</span>' : '') +
+          '</button>';
+      }).join('')
+    : '<div style="padding:12px;font-size:10px;color:var(--dm-text-dim);text-align:center;">No matching color tokens</div>';
+  return '<div data-dm-tokens-dropdown="' + escapeAttr(prop) + '" data-dm-token-popover="stretch" style="position:fixed;z-index:60;visibility:hidden;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);border-radius:6px;max-height:260px;overflow-y:auto;box-shadow:0 4px 16px rgba(0,0,0,0.22);padding:0 0 4px;">' +
+    renderInlineTokenHeader(realProp, 'Site colours', allColorTokens.length) +
+    rows +
     '</div>';
 }
 
@@ -3795,10 +4239,8 @@ function colorInp(label: string, prop: string, value: string, omitPanel = false,
   const panel = (isOpen && !omitPanel) ? renderColorPanel(prop, value) : '';
   // Tokens-only dropdown — opens when the hex input is focused. Doesn't
   // render when the full color panel is already open (avoid stacking).
-  const tokensPanel = (tokensOpen && !isOpen && !omitPanel) ? renderTokensDropdown(prop, value) : '';
-  // Badge "Swap token…" dropdown — keyed to the real prop, so it survives
-  // even when the input itself writes through a virtual prop.
-  const badgeTokensPanel = badgeTokensOpen ? renderTokensDropdown(bp, value) : '';
+  const tokensPanel = (tokensOpen && !isOpen && !omitPanel) ? renderTokensDropdown(prop, value, bp) : '';
+  const badgeTokensPanel = badgeTokensOpen ? renderTokensDropdown(prop, value, bp) : '';
   return '<div style="display:flex;flex-direction:column;gap:3px;min-width:0;position:relative;">' +
     (label ? '<label class="dm-field-label">' + label + '</label>' : '') +
     '<div style="display:flex;align-items:center;gap:4px;min-width:0;position:relative;">' +
@@ -4136,10 +4578,18 @@ function cornerRadiusUniformField(s: Record<string, string>): string {
   const primary = cornerRadiusPrimary(s);
   const isMixed = primary === 'Mixed';
   const formatted = formatPxValueForDisplay(isMixed ? '0px' : clampLenTokens(primary));
+  const tl = clampLenTokens(s.borderTopLeftRadius || '0px');
+  const tr = clampLenTokens(s.borderTopRightRadius || '0px');
+  const br = clampLenTokens(s.borderBottomRightRadius || '0px');
+  const bl = clampLenTokens(s.borderBottomLeftRadius || '0px');
+  const computedSummary = isMixed
+    ? `Computed: ${tl} ${tr} ${br} ${bl}`
+    : `Computed: ${tl}`;
+  const tipAttrs = ' data-dm-tip="' + escapeAttr(computedSummary) + '" title="' + escapeAttr('Corner radius · ' + computedSummary) + '"';
   return '<div class="dm-field">' +
-    '<div class="dm-input-shell" title="Corner radius">' +
+    '<div class="dm-input-shell"' + tipAttrs + '>' +
     '<span class="dm-input-icon">' + icon('maximize', 12) + '</span>' +
-    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="borderRadius" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" placeholder="' + (isMixed ? 'Mixed' : '0') + '" value="' + escapeAttr(isMixed ? '' : formatted.display) + '"/>' +
+    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="borderRadius" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" placeholder="' + (isMixed ? 'Mixed' : '0') + '" value="' + escapeAttr(isMixed ? '' : formatted.display) + '"' + tipAttrs + '/>' +
     renderTokenBadge('borderRadius') +
     '<span class="dm-input-unit">' + formatted.unit + '</span>' +
     '</div>' + renderTokenOverlays('borderRadius') + '</div>';
@@ -4192,9 +4642,12 @@ function cornerRadius2x2(s: Record<string, string>): string {
     // Advanced. parseRadiusXY normalises elliptical → [x, y].
     const [xRaw] = parseRadiusXY(c.val);
     const formatted = formatPxValueForDisplay(xRaw);
-    return '<div style="position:relative;display:flex;align-items:center;gap:4px;min-width:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:5px;padding:4px 6px;">' +
+    const computedCorner = clampLenTokens(c.val);
+    const tipText = 'Computed: ' + computedCorner;
+    const tipAttrs = ' data-dm-tip="' + escapeAttr(tipText) + '" title="' + escapeAttr(c.label + ' · ' + tipText) + '"';
+    return '<div style="position:relative;display:flex;align-items:center;gap:4px;min-width:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:5px;padding:4px 6px;"' + tipAttrs + '>' +
       '<span style="font-family:inherit;font-size:11px;color:var(--dm-text-muted);width:14px;flex-shrink:0;text-align:center;">' + c.glyph + '</span>' +
-      '<input class="dm-input" data-dm-prop="' + c.prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" value="' + escapeAttr(formatted.display) + '" placeholder="0" title="' + c.label + '" aria-label="' + c.label + '" style="background:none;border:none;padding:2px;flex:1;min-width:0;font-size:11px;"/>' +
+      '<input class="dm-input" data-dm-prop="' + c.prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" value="' + escapeAttr(formatted.display) + '" placeholder="0"' + tipAttrs + ' aria-label="' + c.label + '" style="background:none;border:none;padding:2px;flex:1;min-width:0;font-size:11px;"/>' +
       renderTokenBadge(c.prop) +
       '<span style="font-size:9px;color:var(--dm-text-dim);flex-shrink:0;">' + formatted.unit + '</span>' +
       renderTokenOverlays(c.prop) +
@@ -4222,10 +4675,18 @@ function spacingUniformField(label: string, kind: 'margin' | 'padding', s: Recor
   const primary = spacingPrimary(s, kind);
   const isMixed = primary === 'Mixed';
   const formatted = formatPxValueForDisplay(isMixed ? '0px' : primary);
+  const t = clampLenTokens(s[kind + 'Top'] || '0px');
+  const r = clampLenTokens(s[kind + 'Right'] || '0px');
+  const b = clampLenTokens(s[kind + 'Bottom'] || '0px');
+  const l = clampLenTokens(s[kind + 'Left'] || '0px');
+  const computedSummary = isMixed
+    ? `Computed: ${t} ${r} ${b} ${l}`
+    : `Computed: ${t}`;
+  const tipAttrs = ' data-dm-tip="' + escapeAttr(computedSummary) + '" title="' + escapeAttr(label + ' · ' + computedSummary) + '"';
   return '<div class="dm-field">' +
     '<label class="dm-field-label">' + label + '</label>' +
-    '<div class="dm-input-shell">' +
-    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + kind + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" placeholder="' + (isMixed ? 'Mixed' : '0') + '" value="' + escapeAttr(isMixed ? '' : formatted.display) + '"/>' +
+    '<div class="dm-input-shell"' + tipAttrs + '>' +
+    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + kind + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" placeholder="' + (isMixed ? 'Mixed' : '0') + '" value="' + escapeAttr(isMixed ? '' : formatted.display) + '"' + tipAttrs + '/>' +
     renderTokenBadge(kind) +
     '<span class="dm-input-unit">' + formatted.unit + '</span>' +
     '</div>' + renderTokenOverlays(kind) + '</div>';
@@ -4254,9 +4715,12 @@ function spacing2x2(s: Record<string, string>, kind: 'margin' | 'padding'): stri
   ];
   const cell = (c: typeof cells[0]): string => {
     const formatted = formatPxValueForDisplay(c.val);
-    return '<div style="display:flex;align-items:center;gap:4px;min-width:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:5px;padding:4px 6px;">' +
+    const computedSide = clampLenTokens(c.val);
+    const tipText = 'Computed: ' + computedSide;
+    const tipAttrs = ' data-dm-tip="' + escapeAttr(tipText) + '" title="' + escapeAttr(c.label + ' · ' + tipText) + '"';
+    return '<div style="display:flex;align-items:center;gap:4px;min-width:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:5px;padding:4px 6px;"' + tipAttrs + '>' +
       spacingSideIcon(kind, c.side) +
-      '<input class="dm-input" data-dm-prop="' + c.prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" value="' + escapeAttr(formatted.display) + '" placeholder="0" title="' + escapeAttr(c.label) + '" aria-label="' + escapeAttr(c.label) + '" style="background:none;border:none;padding:2px;flex:1;min-width:0;font-size:11px;"/>' +
+      '<input class="dm-input" data-dm-prop="' + c.prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" value="' + escapeAttr(formatted.display) + '" placeholder="0"' + tipAttrs + ' aria-label="' + escapeAttr(c.label) + '" style="background:none;border:none;padding:2px;flex:1;min-width:0;font-size:11px;"/>' +
       '<span style="font-size:9px;color:var(--dm-text-dim);flex-shrink:0;">' + formatted.unit + '</span>' +
     '</div>';
   };
@@ -4464,7 +4928,7 @@ function defaultLayoutGuide(): LayoutGuideLayer {
 // authoritative map (`layoutGuidesByElement`); content keeps the same
 // state for rendering and exposes it back to the panel on selection so
 // closing/reopening the panel doesn't drop the user's config.
-function dispatchLayoutGuides(elementId: string, layers: LayoutGuideLayer[], operation = beginInspectorOperation()) {
+function dispatchLayoutGuides(elementId: string, layers: LayoutGuideLayer[], operation = beginInspectorOperation(), silentAnalytics = false) {
   if (!elementId) return;
   // Stamp the selector at write time so a later restore (after page
   // reload while panel is open) can resolve the element by selector
@@ -4480,6 +4944,7 @@ function dispatchLayoutGuides(elementId: string, layers: LayoutGuideLayer[], ope
     selector: guideSelectorsByElement.get(elementId) || '',
     layers,
     sectionVisible: !layoutGuidesSectionHidden.has(elementId),
+    ...(silentAnalytics ? { silentAnalytics: true } : {}),
   }, operation));
 }
 
@@ -4490,7 +4955,7 @@ function dispatchLayoutGuides(elementId: string, layers: LayoutGuideLayer[], ope
 // document), so we just walk it and dispatch each entry.
 function restoreLayoutGuidesAfterReload(): void {
   for (const [id, layers] of layoutGuidesByElement) {
-    dispatchLayoutGuides(id, layers);
+    dispatchLayoutGuides(id, layers, undefined, true);
   }
 }
 
@@ -4822,8 +5287,11 @@ function renderFillSolidRow(layer: FillLayer, idx: number, badgeProp?: string): 
   // from a token the diamond surfaces the token name / swap menu. The badge
   // writes through the real `backgroundColor` prop (not the row's virtual
   // `__fill_color__N`), so swap / edit / detach behave like every other field.
-  const badge = badgeProp ? renderTokenBadge(badgeProp, false) : '';
-  const badgeTokensPanel = (badgeProp && tokensDropdownProp === badgeProp) ? renderTokensDropdown(badgeProp, color) : '';
+  const badge = badgeProp
+    ? renderTokenBadge(badgeProp, false, swatchProp)
+    : renderTokenBadge(swatchProp, true, swatchProp);
+  const fillTokensOpen = tokensDropdownProp === swatchProp || (badgeProp && tokensDropdownProp === badgeProp);
+  const badgeTokensPanel = fillTokensOpen ? renderTokensDropdown(swatchProp, color, badgeProp || swatchProp) : '';
   const badgeOverlay = badgeProp ? renderTokenOverlays(badgeProp) : '';
   const row =
     '<div class="dm-fill-row-solid">' +
@@ -6023,6 +6491,7 @@ function motionInteractionsFor(elId: string): Array<{ trigger: typeof MOTION_TRI
 
 function motionInteractionSummary(verb: string, changes: StyleChange[], dur: string, timing: string): string {
   const parts = changes.map(c => motionChangeLabel(c.property).toLowerCase() + ' → ' + c.newValue);
+  if (verb === 'On appear') return 'Starts from ' + parts.join(', ') + ' · settles in ' + dur + ' ' + timing;
   return verb + ' → ' + parts.join(', ') + ' · ' + dur + ' ' + timing;
 }
 
@@ -6064,9 +6533,19 @@ function renderMotionInteractionCard(t: typeof MOTION_TRIGGERS[number], changes:
       '<button class="dm-btn" data-dm-motion-add-change="' + t.trigger + ':' + key + '" title="Animate ' + escapeAttr(p.label.toLowerCase()) + '" style="padding:3px 7px;font-size:9px;display:inline-flex;align-items:center;gap:3px;">' + icon(p.icon, 10) + escapeAttr(p.label) + '</button>')
     .join('');
 
-  const curve = '<div style="display:flex;align-items:center;gap:6px;margin-top:8px;">' +
+  const durNum = parseFloat(dur);
+  const durPresets = ['0.15s', '0.2s', '0.35s'].map(preset => {
+    const active = Math.abs(durNum - parseFloat(preset)) < 0.005;
+    return '<button type="button" class="dm-btn" data-dm-motion-duration="' + preset + '" style="padding:2px 6px;font-size:9px;' + (active ? 'background:var(--dm-accent-bg);border-color:var(--dm-accent-border);color:var(--dm-accent);' : '') + '">' + preset + '</button>';
+  }).join('');
+  const speedRow = '<div style="display:flex;align-items:center;gap:6px;margin-top:8px;">' +
+    '<span style="font-size:10px;color:var(--dm-text-muted);width:74px;flex-shrink:0;">Speed</span>' +
+    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="transitionDuration" data-dm-numeric="1" data-dm-unit="s" inputmode="decimal" value="' + escapeAttr(durNum.toString()) + '" title="Duration (seconds)" style="width:46px;flex-shrink:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:4px;"/>' +
+    '<div style="display:flex;gap:3px;flex-shrink:0;">' + durPresets + '</div>' +
+    '</div>';
+
+  const curve = '<div style="display:flex;align-items:center;gap:6px;margin-top:5px;">' +
     '<span style="font-size:10px;color:var(--dm-text-muted);width:74px;flex-shrink:0;">Curve</span>' +
-    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="transitionDuration" data-dm-numeric="1" data-dm-unit="s" inputmode="decimal" value="' + escapeAttr(parseFloat(dur).toString()) + '" title="Duration (seconds)" style="width:52px;flex-shrink:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:4px;"/>' +
     '<select class="dm-select" data-dm-prop="transitionTimingFunction" style="flex:1;min-width:0;font-size:10px;">' +
       TIMING_FUNCTION_OPTIONS.map(o => '<option value="' + o.value + '"' + (o.value === timing ? ' selected' : '') + '>' + o.label + '</option>').join('') +
     '</select>' +
@@ -6078,7 +6557,7 @@ function renderMotionInteractionCard(t: typeof MOTION_TRIGGERS[number], changes:
     motionCardHeader(t.icon, t.verb, t.trigger, { forced: isForced, preview: true }) +
     changes.map(changeRow).join('') +
     (chips ? '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;">' + chips + '</div>' : '') +
-    curve + summary,
+    speedRow + curve + summary,
     isForced,
   );
 }
@@ -6143,18 +6622,25 @@ function renderMotionInteractions(s: Record<string, string>, elId: string): stri
   const used = new Set<string>(interactions.map(i => i.trigger.trigger));
   if (loopSet) used.add('loop');
   if (scrollSet) used.add('scroll');
-  const addDefs: Array<{ trigger: string; label: string; icon: keyof typeof icons }> = [
-    ...MOTION_TRIGGERS.map(t => ({ trigger: t.trigger, label: t.label, icon: t.icon })),
+  const interactDefs = MOTION_TRIGGERS.map(t => ({ trigger: t.trigger, label: t.label, icon: t.icon })).filter(t => !used.has(t.trigger));
+  const timelineItems: Array<{ trigger: string; label: string; icon: keyof typeof icons }> = [
     { trigger: 'loop', label: 'Loop', icon: 'activity' },
     { trigger: 'scroll', label: 'Scroll', icon: 'arrowUpDown' },
   ];
-  const addChips = addDefs.filter(t => !used.has(t.trigger)).map(t =>
-    '<button class="dm-btn" data-dm-motion-add-trigger="' + t.trigger + '" title="Animate ' + t.label + '" style="padding:4px 8px;font-size:10px;display:inline-flex;align-items:center;gap:4px;">' + icon(t.icon, 11) + t.label + '</button>').join('');
+  const timelineDefs = timelineItems.filter(t => !used.has(t.trigger));
+  const renderChip = (t: { trigger: string; label: string; icon: keyof typeof icons }) =>
+    '<button class="dm-btn" data-dm-motion-add-trigger="' + t.trigger + '" title="Animate ' + t.label + '" style="padding:4px 8px;font-size:10px;display:inline-flex;align-items:center;gap:4px;">' + icon(t.icon, 11) + t.label + '</button>';
   const anyCard = cards || timelineCards;
-  const addRow = addChips
-    ? '<div style="display:flex;flex-wrap:wrap;gap:5px;' + (anyCard ? 'margin-top:2px;' : '') + '">' +
-      '<span style="font-size:10px;color:var(--dm-text-dim);align-self:center;margin-right:2px;">When:</span>' + addChips + '</div>'
-    : '';
+  const rows: string[] = [];
+  if (interactDefs.length) {
+    rows.push('<div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;' + (anyCard ? 'margin-top:2px;' : '') + '">' +
+      '<span style="font-size:10px;color:var(--dm-text-dim);min-width:50px;">Interact</span>' + interactDefs.map(renderChip).join('') + '</div>');
+  }
+  if (timelineDefs.length) {
+    rows.push('<div style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;' + (anyCard || interactDefs.length ? 'margin-top:5px;' : '') + '">' +
+      '<span style="font-size:10px;color:var(--dm-text-dim);min-width:50px;">Timeline</span>' + timelineDefs.map(renderChip).join('') + '</div>');
+  }
+  const addRow = rows.join('');
   return cards + timelineCards + addRow;
 }
 
@@ -6253,13 +6739,25 @@ function renderTokensView(): string {
   }
   const ds: DesignSystemPayload = designSystem || { tokens: [], scales: { spacing: [], radius: [], fontSize: [], shadow: [] }, systems: [], scopes: [] };
 
+  const activeFilterParts: string[] = [];
+  if (tokenSystemFilter) {
+    const sysLbl = ds.systems.find(s => s.id === tokenSystemFilter)?.label || tokenSystemFilter;
+    activeFilterParts.push(sysLbl);
+  }
+  if (tokenFilter !== 'all') activeFilterParts.push(tokenFilter);
+  if (tokenScopeFilter !== 'all') activeFilterParts.push(formatScopeMeta(tokenScopeFilter, true).title);
+  if (tokenUsedOnlyFilter) activeFilterParts.push('used on page');
+  const exportTitle = activeFilterParts.length > 0
+    ? 'Export filtered ' + tokensTab + ' items (' + activeFilterParts.join(' · ') + ') as JSON — ignores search box'
+    : 'Export current ' + tokensTab + ' view as JSON';
+
   const header = '<div style="display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid var(--dm-separator-strong);flex-shrink:0;background:var(--dm-bg);">' +
     '<button data-dm-action="close-tokens" style="background:none;border:none;color:var(--dm-text-secondary);cursor:pointer;display:flex;padding:2px;" title="Back">' + icon('chevronLeft', 14) + '</button>' +
     '<span style="font-size:13px;font-weight:600;color:var(--dm-text);flex:1;">Design system</span>' +
-    '<label class="dm-token-io-btn dm-token-io-btn-labelled" title="Import design-system JSON">' +
+    '<label class="dm-token-io-btn dm-token-io-btn-labelled" title="Import a Design Mode design-system JSON (applies matching CSS variables)">' +
       icon('upload', 11) + '<span>Import</span>' +
       '<input type="file" accept=".json" data-dm-tokens-import style="display:none;"/></label>' +
-    '<button data-dm-action="tokens-export" class="dm-token-io-btn dm-token-io-btn-labelled" title="Export the detected design system as JSON">' + icon('download', 11) + '<span>Export</span></button>' +
+    '<button data-dm-action="tokens-export" class="dm-token-io-btn dm-token-io-btn-labelled" title="' + escapeAttr(exportTitle) + '">' + icon('download', 11) + '<span>Export</span></button>' +
     '<button data-dm-action="refresh-tokens" class="dm-token-io-btn" title="Rescan the page">' + icon('rotateCw', 11) + '</button>' +
     '</div>';
 
@@ -6355,12 +6853,20 @@ function renderTokensView(): string {
     // wants to switch between sit at the top of the list.
     const sorted = Array.from(declaredScopes.values()).sort((a, b) =>
       Number(b.scope.active) - Number(a.scope.active) || b.count - a.count);
-    const opts = ['<option value="all"' + (tokenScopeFilter === 'all' ? ' selected' : '') + '>All scopes</option>'];
+    const opts = ['<option value="all"' + (tokenScopeFilter === 'all' ? ' selected' : '') + '>All themes &amp; scopes (' + declaredScopes.size + ')</option>'];
+    let selectedScopeMeta: ReturnType<typeof formatScopeMeta> | null = null;
     for (const { scope: s, count } of sorted) {
-      const label = s.selector + ' · ' + count + (s.active ? '' : ' · inactive');
-      opts.push('<option value="' + escapeAttr(s.selector) + '"' + (tokenScopeFilter === s.selector ? ' selected' : '') + '>' + escapeAttr(label) + '</option>');
+      const meta = formatScopeMeta(s.selector, s.active, count);
+      if (tokenScopeFilter === s.selector) selectedScopeMeta = meta;
+      opts.push('<option value="' + escapeAttr(s.selector) + '"' + (tokenScopeFilter === s.selector ? ' selected' : '') + '>' + escapeAttr(meta.optionLabel) + '</option>');
     }
-    return '<select class="dm-select" data-dm-token-scope-filter style="width:100%;font-size:10px;">' + opts.join('') + '</select>';
+    const scopeHint = selectedScopeMeta && !selectedScopeMeta.statusText.startsWith('active')
+      ? '<div class="dm-tokens-scope-hint">Viewing inactive scope <code>' + escapeAttr(selectedScopeMeta.selector) + '</code> — edits take effect when that theme is active.</div>'
+      : '';
+    return '<div style="display:flex;flex-direction:column;gap:4px;">' +
+      '<select class="dm-select" data-dm-token-scope-filter title="Filter variables by theme or selector scope" style="width:100%;font-size:10px;">' + opts.join('') + '</select>' +
+      scopeHint +
+    '</div>';
   })();
 
   // Chrome row (chips + search + checkbox) shown on every tab so the
@@ -6379,9 +6885,9 @@ function renderTokensView(): string {
   // Tab strip — Declared / Detected / Defined. Sticky-pin-style so it
   // stays visible while the body scrolls.
   const tabStrip = (() => {
-    const tab = (key: TokensTab, label: string, count: number) => {
+    const tab = (key: TokensTab, label: string, count: number, title: string) => {
       const active = tokensTab === key;
-      return '<button class="dm-segmented-item" data-dm-action="switch-tokens-tab" data-tokens-tab="' + key + '" data-active="' + (active ? 'true' : 'false') + '">' +
+      return '<button class="dm-segmented-item" data-dm-action="switch-tokens-tab" data-tokens-tab="' + key + '" data-active="' + (active ? 'true' : 'false') + '" title="' + escapeAttr(title) + '">' +
         '<span>' + escapeAttr(label) + '</span>' +
         '<span class="dm-tokens-tab-count">' + count + '</span>' +
       '</button>';
@@ -6389,12 +6895,19 @@ function renderTokensView(): string {
     const declaredCount = ds.tokens.length;
     const detectedCount = ds.scales.spacing.length + ds.scales.radius.length + ds.scales.fontSize.length + ds.scales.shadow.length;
     const definedCount = customPresets.length;
+    const tabHint =
+      tokensTab === 'declared'
+        ? 'CSS variables from stylesheets — edit values, pick colours, or re-link var(--…) aliases.'
+        : tokensTab === 'detected'
+          ? 'Repeated raw values on elements — replace hardcoded values with declared tokens.'
+          : 'Reusable multi-property styles saved from inspected elements.';
     return '<div class="dm-tokens-tabs" style="background:var(--dm-bg);">' +
       '<div class="dm-segmented">' +
-        tab('declared', 'Declared', declaredCount) +
-        tab('detected', 'Detected', detectedCount) +
-        tab('defined', 'Defined', definedCount) +
+        tab('declared', 'Declared', declaredCount, 'Stylesheet CSS variables (editable tokens & aliases)') +
+        tab('detected', 'Detected', detectedCount, 'Repeated hardcoded values extracted from the page') +
+        tab('defined', 'Defined', definedCount, 'User-saved multi-property style presets') +
       '</div>' +
+      '<div class="dm-tokens-tab-hint">' + escapeAttr(tabHint) + '</div>' +
     '</div>';
   })();
 
@@ -6480,6 +6993,20 @@ function renderTokensView(): string {
   };
 
   // ── Declared body ──
+  const resolveTokenValFor = (cssVar: string, scopeSel: string): string => {
+    const k = tokenEditKey(scopeSel, cssVar);
+    if (editedTokens.has(k)) {
+      const ev = editedTokens.get(k)!;
+      const ref = parseTokenReference(ev);
+      if (ref?.kind === 'alias' && ref.targetVar !== cssVar) return resolveTokenValFor(ref.targetVar, scopeSel) || ev;
+      return ev;
+    }
+    const found = ds.tokens.find(tk => tk.cssVar === cssVar);
+    if (!found) return '';
+    const v = found.variants.find(vr => vr.scope.selector === scopeSel) || found.variants[0];
+    return (v?.resolvedValue || v?.value || found.resolvedValue || found.value || '').trim();
+  };
+
   const renderDeclaredRow = (t: DesignToken) => {
     // With a scope selected, the row shows (and edits) that scope's own
     // declaration — the same token carries a different value per theme.
@@ -6488,32 +7015,143 @@ function renderTokensView(): string {
       : undefined;
     const scope = variant ? variant.scope : t.scope;
     const scopeSel = scope.selector;
-    const edited = editedTokens.has(tokenEditKey(scopeSel, t.cssVar));
-    const baseValue = variant ? (variant.resolvedValue || variant.value) : (t.resolvedValue || t.value);
-    const displayValue = edited ? editedTokens.get(tokenEditKey(scopeSel, t.cssVar))! : baseValue;
-    const swatch = renderSwatch(t.group, displayValue);
-    const valueInputAttrs = 'data-dm-token-edit="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" value="' + escapeAttr(displayValue) + '"';
+    const editKey = tokenEditKey(scopeSel, t.cssVar);
+    const edited = editedTokens.has(editKey);
+    const rawDeclared = variant ? variant.value : t.value;
+    const rawResolved = variant ? (variant.resolvedValue || variant.value) : (t.resolvedValue || t.value);
+    const authoredValue = edited ? editedTokens.get(editKey)! : rawDeclared;
+    const aliasInfo = parseTokenReference(authoredValue);
+    const effectiveValue = edited
+      ? (aliasInfo?.kind === 'alias' ? (resolveTokenValFor(aliasInfo.targetVar, scopeSel) || authoredValue) : authoredValue)
+      : (rawResolved || rawDeclared);
+
+    // Humanized colour / unit formatting (Figma Variables / Framer Tokens style).
+    const parsedColor = t.group === 'colour'
+      ? (normaliseToRgba(effectiveValue) || normaliseToRgba(authoredValue))
+      : null;
+    const formattedColor = parsedColor ? formatRgbaDisplay(parsedColor, colorFormat) : null;
+    const swatchCss = formattedColor
+      ? (parsedColor![3] < 0.995
+          ? `rgba(${Math.round(parsedColor![0])}, ${Math.round(parsedColor![1])}, ${Math.round(parsedColor![2])}, ${Math.round(parsedColor![3] * 100) / 100})`
+          : formattedColor.hexOpaque)
+      : (safeCssColor(effectiveValue) || effectiveValue);
+
+    const colorProp = encodeTokenColorProp(scopeSel, t.cssVar);
+    const colorPickerOpen = activeColorPickerProp === colorProp;
+    const swatch = t.group === 'colour'
+      ? '<button type="button" class="dm-token-swatch-btn" data-dm-color-trigger="' + escapeAttr(colorProp) + '" data-open="' + (colorPickerOpen ? 'true' : 'false') + '" title="Pick colour or re-link token (' + escapeAttr(authoredValue) + ')" style="background:' + escapeAttr(swatchCss) + ';"></button>'
+      : renderSwatch(t.group, effectiveValue);
+
+    const aliasOpen = tokenAliasPickerKey === editKey;
+    const detachLiteral = (() => {
+      if (formattedColor) return parsedColor![3] < 0.995 ? swatchCss : formattedColor.hexOpaque;
+      return effectiveValue;
+    })();
+
+    // Distinguish pure alias (`var(--target)`) from derived expressions & direct values.
+    let valueControlHtml = '';
+    if (aliasInfo?.kind === 'alias') {
+      const targetPreview = formattedColor
+        ? formattedColor.text + (formattedColor.alphaPct != null ? ' · ' + formattedColor.alphaPct + '%' : '')
+        : (effectiveValue && effectiveValue !== authoredValue ? effectiveValue : 'alias');
+      const aliasFullTip = 'Points to ' + aliasInfo.targetVar + (targetPreview !== 'alias' ? ' (' + targetPreview + ')' : '');
+      valueControlHtml = '<div class="dm-token-value-wrap">' +
+        '<button type="button" class="dm-token-alias-btn" data-dm-token-alias-trigger="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" data-dm-tip="' + escapeAttr(aliasFullTip) + '" title="' + escapeAttr(aliasFullTip + ' — click to switch variable, inspect source, or detach') + '">' +
+          '<span style="color:var(--dm-accent);flex-shrink:0;display:flex;">' + icon('link2', 10) + '</span>' +
+          '<span class="dm-token-alias-target">' + escapeAttr(aliasInfo.targetVar) + '</span>' +
+          (targetPreview !== 'alias' ? '<span class="dm-token-alias-resolved">' + escapeAttr(targetPreview) + '</span>' : '') +
+        '</button>' +
+      '</div>';
+    } else {
+      let displayInput = effectiveValue;
+      let extraChip = '';
+      if (formattedColor) {
+        displayInput = formattedColor.text;
+        if (formattedColor.alphaPct != null) {
+          extraChip = '<span class="dm-token-alpha-chip" title="Opacity: ' + formattedColor.alphaPct + '%">' + formattedColor.alphaPct + '%</span>';
+        }
+      } else if (aliasInfo?.kind === 'formula' && effectiveValue && effectiveValue !== authoredValue) {
+        displayInput = authoredValue;
+        extraChip = '<span class="dm-token-alpha-chip" data-dm-tip="Computed: ' + escapeAttr(effectiveValue) + '" title="Computed value: ' + escapeAttr(effectiveValue) + '">' + escapeAttr(effectiveValue) + '</span>';
+      } else {
+        const remM = authoredValue.trim().match(/^(-?[\d.]+)rem$/i);
+        if (remM && isFinite(parseFloat(remM[1]))) {
+          const px = Math.round(parseFloat(remM[1]) * remRootPx * 100) / 100;
+          extraChip = '<span class="dm-token-alpha-chip" data-dm-tip="Computed: ' + px + 'px" title="Equals ' + px + 'px at ' + remRootPx + 'px root">' + px + 'px</span>';
+        }
+      }
+      const rawHint = authoredValue !== displayInput ? 'Declared CSS: ' + authoredValue + ' — ' : '';
+      const fullValTip = rawHint ? rawHint + displayInput : displayInput;
+      const valueInputAttrs = 'data-dm-token-edit="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" value="' + escapeAttr(displayInput) + '" data-dm-tip="' + escapeAttr(fullValTip) + '" title="' + escapeAttr(rawHint + 'Edit token value (' + displayInput + ')') + '"';
+      valueControlHtml = '<div class="dm-token-value-wrap" data-dm-tip="' + escapeAttr(fullValTip) + '">' +
+        '<input class="dm-input dm-token-value" type="text" ' + valueInputAttrs + ' />' +
+        extraChip +
+      '</div>';
+    }
+
     const usageCount = usageCountFor(t);
     const usageLabel = usageCount > 0 ? '×' + usageCount + ' uses' : 'unused';
     const usageTitle = usageCount > 0
       ? 'Highlight ' + usageCount + ' element' + (usageCount === 1 ? '' : 's') + ' using this token'
       : 'No on-page consumers — declared but never resolved on this page';
-    // Scope chip on anything not declared at :root, so the user can see
-    // which theme / component the value they're editing belongs to.
+    const scopeMeta = formatScopeMeta(scopeSel, scope.active);
     const scopeChip = scopeSel !== ':root'
-      ? '<span class="dm-token-scope-chip" data-inactive="' + (scope.active ? 'false' : 'true') + '" title="Declared on ' + escapeAttr(scopeSel) + (scope.active ? '' : ' — not active on this page') + '">' + escapeAttr(scopeSel) + '</span>'
+      ? '<span class="dm-token-scope-chip" data-inactive="' + (scope.active ? 'false' : 'true') + '" title="Declared on ' + escapeAttr(scopeSel) + ' (' + escapeAttr(scopeMeta.statusText) + ')">' + escapeAttr(scopeMeta.chipLabel) + '</span>'
       : '';
     const focused = tokensFocusVar === t.cssVar;
+
+    const inlineColorPopover = colorPickerOpen
+      ? '<div style="padding:0 12px 6px 38px;">' + renderColorPanel(colorProp, effectiveValue, false) + '</div>'
+      : '';
+
+    const inlineAliasPopover = (aliasOpen && aliasInfo?.kind === 'alias')
+      ? (() => {
+          const aq = tokenAliasSearch.trim().toLowerCase();
+          const candidates = ds.tokens.filter(cand =>
+            cand.cssVar !== t.cssVar &&
+            (cand.group === t.group || t.group === 'other') &&
+            (!aq || cand.cssVar.toLowerCase().includes(aq) || (cand.resolvedValue || cand.value).toLowerCase().includes(aq))
+          );
+          const candidateRows = candidates.length > 0
+            ? candidates.slice(0, 40).map(cand => {
+                const cv = resolveTokenValFor(cand.cssVar, scopeSel) || cand.resolvedValue || cand.value;
+                const candRgba = t.group === 'colour' ? normaliseToRgba(cv) : null;
+                const candLabel = candRgba
+                  ? formatRgbaDisplay(candRgba, colorFormat).text
+                  : cv;
+                const isSelected = cand.cssVar === aliasInfo.targetVar;
+                return '<button type="button" data-dm-token-alias-pick="' + escapeAttr(cand.cssVar) + '" data-dm-token-for="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" style="width:100%;display:flex;align-items:center;gap:6px;padding:4px 8px;border:none;background:' + (isSelected ? 'var(--dm-accent-bg)' : 'transparent') + ';color:var(--dm-text);font-family:inherit;font-size:10px;cursor:pointer;text-align:left;">' +
+                  renderSwatch(cand.group, cv) +
+                  '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(cand.cssVar) + '</span>' +
+                  '<span style="font-size:9px;color:var(--dm-text-dim);max-width:80px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(candLabel) + '</span>' +
+                  (isSelected ? '<span style="color:var(--dm-accent);display:flex;flex-shrink:0;">' + icon('check', 10) + '</span>' : '') +
+                '</button>';
+              }).join('')
+            : '<div style="padding:10px;font-size:10px;color:var(--dm-text-dim);text-align:center;">No matching ' + escapeAttr(t.group) + ' variables</div>';
+
+          return '<div class="dm-token-alias-popover" data-dm-token-alias-popover="' + escapeAttr(t.cssVar) + '">' +
+            '<div style="display:flex;align-items:center;gap:4px;padding:6px 8px;border-bottom:1px solid var(--dm-separator);">' +
+              '<input type="text" class="dm-input" data-dm-token-alias-search value="' + escapeAttr(tokenAliasSearch) + '" placeholder="Switch alias target…" style="flex:1;font-size:10px;padding:3px 6px;"/>' +
+              '<button type="button" class="dm-token-io-btn dm-token-io-btn-labelled" data-dm-token-alias-jump="' + escapeAttr(aliasInfo.targetVar) + '" title="Go to ' + escapeAttr(aliasInfo.targetVar) + ' to edit the base token">Go to source</button>' +
+              '<button type="button" class="dm-token-io-btn dm-token-io-btn-labelled" data-dm-token-alias-detach="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" data-dm-token-detach-val="' + escapeAttr(detachLiteral) + '" title="Detach alias and edit as custom value">Detach</button>' +
+            '</div>' +
+            '<div style="max-height:180px;overflow-y:auto;">' + candidateRows + '</div>' +
+          '</div>';
+        })()
+      : '';
+
     return '<div class="dm-token-row" data-dm-token-row="' + escapeAttr(t.cssVar) + '"' + (focused ? ' data-dm-token-focused="true"' : '') + '>' +
       swatch +
-      '<span class="dm-token-name" title="' + escapeAttr(t.cssVar) + '">' + escapeAttr(t.cssVar) + '</span>' +
+      '<span class="dm-token-name" data-dm-tip="' + escapeAttr(t.cssVar + (rawDeclared ? ' = ' + rawDeclared : '')) + '" title="' + escapeAttr(t.cssVar + (rawDeclared ? ' = ' + rawDeclared : '')) + '">' + escapeAttr(t.cssVar) + '</span>' +
       scopeChip +
-      '<input class="dm-input dm-token-value" type="text" ' + valueInputAttrs + ' />' +
+      valueControlHtml +
       '<button class="dm-token-uses" data-dm-token-find-uses="' + escapeAttr(t.cssVar) + '" data-unused="' + (usageCount === 0 ? 'true' : 'false') + '" data-active="' + (tokenUsesActiveVar === t.cssVar ? 'true' : 'false') + '" title="' + escapeAttr(tokenUsesActiveVar === t.cssVar ? 'Click to hide highlights' : usageTitle) + '">' + usageLabel + '</button>' +
       (edited
         ? '<button class="dm-token-reset" data-dm-token-reset="' + escapeAttr(t.cssVar) + '" data-dm-token-scope="' + escapeAttr(scopeSel) + '" title="Restore original value">' + icon('rotateCcw', 10) + '</button>'
         : '<span class="dm-token-reset-placeholder"></span>') +
-      '</div>';
+      '</div>' +
+      inlineColorPopover +
+      inlineAliasPopover;
   };
 
   const componentTokensHtml = componentTokens.length > 0
@@ -6571,36 +7209,48 @@ function renderTokensView(): string {
       g.entries.map(e => {
         const swatch = renderSwatch(g.group, e.value);
         const driftBadge = e.driftOf
-          ? '<span class="dm-token-drift" title="Close to ' + escapeAttr(e.driftOf) + ' — possible drift">' + icon('alertTriangle', 10) + ' ' + escapeAttr(e.driftOf) + '</span>'
+          ? '<span class="dm-token-drift" title="Recommended token near ' + escapeAttr(e.value) + ' — pick ' + escapeAttr(e.driftOf) + ' in Replace with…">' + icon('wand', 10) + ' ' + escapeAttr(e.driftOf) + '</span>'
           : '';
         // "Replace with…" select. Only shown when the row is numeric
         // (skip shadows; same-string match is the only useful relation).
         const scaleKey = g.key === 'detected-spacing' ? 'spacing' :
                          g.key === 'detected-radius' ? 'radius' :
                          g.key === 'detected-fontSize' ? 'fontSize' : 'shadow';
+        const consolidated = findConsolidatedTokenForScaleEntry(scaleKey, e.value, styleChanges);
+        const mappedCssVar = consolidated?.cssVar || '';
         let replaceSelect = '';
         if (scaleKey !== 'shadow') {
-          const opts = closestVarOptions(e, g.group);
+          const opts = closestVarOptions(e, g.group).slice();
+          if (mappedCssVar && !opts.some(o => o.cssVar === mappedCssVar)) {
+            const tok = ds.tokens.find(t => t.cssVar === mappedCssVar);
+            const val = tok ? (tok.resolvedValue || tok.value) : '';
+            opts.unshift({ kind: 'exact', cssVar: mappedCssVar, value: val, delta: 0 });
+          }
           if (opts.length > 0) {
             const fmt = (o: typeof opts[number]) => {
               const sign = o.delta === 0 ? 'exact' : (o.delta > 0 ? '+' + Math.round(o.delta * 100) / 100 : Math.round(o.delta * 100) / 100);
-              return o.cssVar + ' (' + o.value + ')' + (o.delta === 0 ? '' : ' · ' + sign);
+              const valPart = o.value ? ' (' + o.value + ')' : '';
+              return (o.cssVar === mappedCssVar ? '✓ ' : '') + o.cssVar + valPart + (o.delta === 0 || !o.value ? '' : ' · ' + sign);
             };
             const optionPayload = (o: typeof opts[number]) =>
               JSON.stringify({ scale: scaleKey, rawValue: e.value, cssVar: o.cssVar });
             const optionsHtml = opts.map(o =>
-              '<option value="' + escapeAttr(optionPayload(o)) + '">' + escapeAttr(fmt(o)) + '</option>'
+              '<option value="' + escapeAttr(optionPayload(o)) + '"' + (o.cssVar === mappedCssVar ? ' selected' : '') + '>' + escapeAttr(fmt(o)) + '</option>'
             ).join('');
+            const selectTitle = mappedCssVar
+              ? 'Consolidated ' + e.value + ' → var(' + mappedCssVar + ') (' + consolidated!.count + ' occurrence' + (consolidated!.count === 1 ? '' : 's') + ') — choose another token to switch, or revert in Changes'
+              : 'Replace every on-page occurrence of ' + e.value + ' with a declared token';
+            const mappedValAttr = mappedCssVar ? optionPayload({ kind: 'exact', cssVar: mappedCssVar, value: '', delta: 0 }) : '';
             replaceSelect =
-              '<select class="dm-detected-replace" data-dm-detected-replace title="Replace every on-page occurrence of ' + escapeAttr(e.value) + ' with a declared token">' +
-                '<option value="" selected>Replace with…</option>' +
+              '<select class="dm-detected-replace" data-dm-detected-replace data-mapped="' + (mappedCssVar ? 'true' : 'false') + '" data-dm-mapped-val="' + escapeAttr(mappedValAttr) + '" title="' + escapeAttr(selectTitle) + '">' +
+                '<option value=""' + (mappedCssVar ? ' disabled' : ' selected') + '>Replace with…</option>' +
                 optionsHtml +
               '</select>';
           }
         }
         return '<div class="dm-token-row dm-token-row-readonly">' +
           swatch +
-          '<span class="dm-token-name dm-token-name-detected">' + escapeAttr(e.value) + '</span>' +
+          '<span class="dm-token-name dm-token-name-detected" style="flex:1;min-width:0;" data-dm-tip="' + escapeAttr(e.value) + '" title="' + escapeAttr(e.value) + '">' + escapeAttr(e.value) + '</span>' +
           driftBadge +
           replaceSelect +
           '<span class="dm-token-count">×' + e.count + '</span>' +
@@ -6837,17 +7487,23 @@ function renderMediaSection(displayInfo: any, s: Record<string, string>, isImg: 
     escapeAttr(metaParts.join(' · ')) +
     '</div>';
 
-  const downloadBtn = '<button data-dm-action="download-media" style="width:100%;padding:7px 10px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text-secondary);cursor:pointer;font-size:10px;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:6px;font-weight:500;">' + icon('download', 11) + ' Download ' + escapeAttr(truncateFilename(m.filename || m.kind)) + '</button>';
+  const copyLabel = m.kind === 'svg' ? 'Copy SVG' : 'Copy';
+  const copyTitle = m.kind === 'svg' ? 'Copy SVG markup' : 'Copy ' + m.kind;
+  const downloadLabel = 'Download ' + truncateFilename(m.filename || m.kind);
+  const downloadTitle = 'Download ' + (m.filename || m.kind);
+  const mediaBtnStyle = 'flex:1;min-width:0;padding:6px 8px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text-secondary);cursor:pointer;font-size:10px;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+  const actionsRow = '<div style="display:flex;align-items:center;gap:6px;">' +
+    '<button data-dm-action="copy-svg-markup" data-dm-tip="' + escapeAttr(copyTitle) + '" title="' + escapeAttr(copyTitle) + '" style="' + mediaBtnStyle + '">' + icon('copy', 11) + ' <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(copyLabel) + '</span></button>' +
+    '<button data-dm-action="download-media" data-dm-tip="' + escapeAttr(downloadTitle) + '" title="' + escapeAttr(downloadTitle) + '" style="' + mediaBtnStyle + '">' + icon('download', 11) + ' <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeAttr(downloadLabel) + '</span></button>' +
+  '</div>';
 
   let extra = '';
   if (m.kind === 'image' || m.kind === 'background') {
     extra = sp() + inp('Src', 'src', m.src, '') + sp() +
       grid(2, sel('Fit', 'objectFit', s.objectFit || 'fill', ['fill','contain','cover','none','scale-down']), inp('Alt', 'alt', m.alt || '', ''));
-  } else if (m.kind === 'svg') {
-    extra = sp() + '<button data-dm-action="copy-svg-markup" style="width:100%;padding:5px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:5px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:4px;">' + icon('copy', 9) + ' Copy SVG markup</button>';
   }
 
-  return sec('Media', 'image', preview + meta + downloadBtn + extra);
+  return sec('Media', 'image', preview + meta + actionsRow + extra);
 }
 
 function spacingBox(s: Record<string, string>, displayInfo: any): string {
@@ -6970,22 +7626,22 @@ function renderActionRow(): string {
   const inspectTitle = commentMode ? 'Inspection paused while commenting' : inspecting ? 'Stop inspecting' : 'Start inspecting';
   const inspectStyle = bs(undefined, true) + (inspecting ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '');
   return '<div style="display:flex;flex-wrap:wrap;align-items:center;gap:3px;padding:6px 12px;border-bottom:1px solid var(--dm-separator);flex-shrink:0;">' +
-    '<button type="button" data-dm-action="toggle-inspect" title="' + inspectTitle + '" aria-label="Inspect" aria-pressed="' + inspecting + '"' + (commentMode ? ' disabled' : '') + ' style="' + inspectStyle + '">' + icon('crosshair', 14) + '</button>' +
-    '<button data-dm-action="select-parent" title="Parent" style="' + bs() + '">' + icon('arrowUp', 14) + '</button>' +
-    '<button data-dm-action="select-child" title="Child" style="' + bs() + '">' + icon('arrowDown', 14) + '</button>' +
+    '<button type="button" data-dm-action="toggle-inspect" data-dm-tip-action="toggle-inspect" title="' + inspectTitle + '" aria-label="Inspect" aria-pressed="' + inspecting + '"' + (commentMode ? ' disabled' : '') + ' style="' + inspectStyle + '">' + icon('crosshair', 14) + '</button>' +
+    '<button data-dm-action="select-parent" data-dm-tip-action="select-parent" title="Parent" style="' + bs() + '">' + icon('arrowUp', 14) + '</button>' +
+    '<button data-dm-action="select-child" data-dm-tip-action="select-child" title="Child" style="' + bs() + '">' + icon('arrowDown', 14) + '</button>' +
     // Spacer + the spacer before Undo flank the middle cluster, centering it as
     // the panel widens (Parent/Child pinned left, Undo/Redo pinned right).
     '<div style="flex:1;"></div>' +
-    '<button data-dm-action="duplicate" title="Duplicate" style="' + bs() + '">' + icon('copy', 14) + '</button>' +
-    '<button data-dm-action="delete" title="Remove" style="' + bs('var(--dm-danger)') + '">' + icon('trash', 14) + '</button>' +
-    '<button data-dm-action="comment" title="Comment" style="' + bs() + '">' + icon('messageSquare', 14) + '</button>' +
-    '<button data-dm-action="region-comment" title="Annotate" style="' + bs(undefined, true) + ';' + (awaitingRegionDraw ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '') + '">' + icon('squareDashedMousePointer', 14) + '</button>' +
-    '<button data-dm-action="screenshot" title="Screenshot" style="' + bs(undefined, true) + '">' + icon('camera', 14) + '</button>' +
+    '<button data-dm-action="duplicate" data-dm-tip-action="duplicate-element" title="Duplicate" style="' + bs() + '">' + icon('copy', 14) + '</button>' +
+    '<button data-dm-action="delete" data-dm-tip-action="delete-element" title="Delete" aria-label="Delete" style="' + bs('var(--dm-danger)') + '">' + icon('trash', 14) + '</button>' +
+    '<button data-dm-action="comment" data-dm-tip-action="add-annotation" title="Comment" style="' + bs() + '">' + icon('messageSquare', 14) + '</button>' +
+    '<button data-dm-action="region-comment" data-dm-tip-action="region-comment" title="Annotate" style="' + bs(undefined, true) + ';' + (awaitingRegionDraw ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '') + '">' + icon('squareDashedMousePointer', 14) + '</button>' +
+    '<button data-dm-action="screenshot" data-dm-tip-action="screenshot" title="Screenshot" style="' + bs(undefined, true) + '">' + icon('camera', 14) + '</button>' +
     '<div style="width:1px;height:16px;background:var(--dm-separator-strong);margin:0 2px;"></div>' +
-    '<button data-dm-action="open-tokens" title="Design system" style="' + bs(undefined, true) + ';' + (tokensOpen ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '') + '">' + icon('swatchBook', 14) + '</button>' +
+    '<button data-dm-action="open-tokens" data-dm-tip-action="open-tokens" title="Design system" style="' + bs(undefined, true) + ';' + (tokensOpen ? 'color:var(--dm-accent);background:var(--dm-accent-bg);border-color:var(--dm-accent-border);' : '') + '">' + icon('swatchBook', 14) + '</button>' +
     '<div style="flex:1;"></div>' +
-    '<button data-dm-action="undo" title="Undo (Ctrl+Z)" style="' + bs(undefined, true) + '">' + icon('undo', 14) + '</button>' +
-    '<button data-dm-action="redo" title="Redo (Ctrl+Shift+Z)" style="' + bs(undefined, true) + ';transform:scaleX(-1);">' + icon('undo', 14) + '</button></div>';
+    '<button data-dm-action="undo" data-dm-tip-action="undo" title="Undo" aria-label="Undo" style="' + bs(undefined, true) + '">' + icon('undo', 14) + '</button>' +
+    '<button data-dm-action="redo" data-dm-tip-action="redo" title="Redo" aria-label="Redo" style="' + bs(undefined, true) + ';transform:scaleX(-1);">' + icon('undo', 14) + '</button></div>';
 }
 
 function renderCommentCard(): string {
@@ -7006,16 +7662,16 @@ function renderCommentCard(): string {
 }
 
 function renderTabs(): string {
-  const tabs: { key: Tab; label: string; iconName: keyof typeof icons; badge?: number }[] = [
-    { key: 'layers', label: 'Layers', iconName: 'layers' },
-    { key: 'design', label: 'Design', iconName: 'sliders' },
-    { key: 'changes', label: 'Changes', iconName: 'sparkles', badge: siteChangeCount() },
+  const tabs: { key: Tab; label: string; iconName: keyof typeof icons; shortcutAction: string; badge?: number }[] = [
+    { key: 'layers', label: 'Layers', iconName: 'layers', shortcutAction: 'tab-layers' },
+    { key: 'design', label: 'Design', iconName: 'sliders', shortcutAction: 'tab-design' },
+    { key: 'changes', label: 'Changes', iconName: 'sparkles', shortcutAction: 'tab-changes', badge: siteChangeCount() },
   ];
   return '<div style="display:flex;padding:4px 12px;gap:2px;border-bottom:1px solid var(--dm-separator);flex-shrink:0;">' +
     tabs.map(tt => {
       const a = tt.key === tab;
       const badgeHtml = tt.badge && tt.badge > 0 ? ' <span style="font-size:8px;background:var(--dm-success-bg);color:var(--dm-success);border-radius:8px;padding:1px 4px;">' + tt.badge + '</span>' : '';
-      return '<button role="tab" aria-selected="' + a + '" data-dm-tab="' + tt.key + '" style="flex:1;padding:5px 2px;background:' + (a ? 'var(--dm-bg-active)' : 'transparent') + ';border:none;border-radius:5px;color:' + (a ? 'var(--dm-text)' : 'var(--dm-text-muted)') + ';cursor:pointer;font-size:10px;font-weight:' + (a ? '600' : '400') + ';font-family:inherit;display:flex;align-items:center;justify-content:center;gap:3px;">' + icon(tt.iconName, 11) + ' ' + tt.label + badgeHtml + '</button>';
+      return '<button role="tab" aria-selected="' + a + '" data-dm-tab="' + tt.key + '" data-dm-tip="' + tt.label + '" data-dm-tip-action="' + tt.shortcutAction + '" style="flex:1;padding:5px 2px;background:' + (a ? 'var(--dm-bg-active)' : 'transparent') + ';border:none;border-radius:5px;color:' + (a ? 'var(--dm-text)' : 'var(--dm-text-muted)') + ';cursor:pointer;font-size:10px;font-weight:' + (a ? '600' : '400') + ';font-family:inherit;display:flex;align-items:center;justify-content:center;gap:3px;">' + icon(tt.iconName, 11) + ' ' + tt.label + badgeHtml + '</button>';
     }).join('') + '</div>';
 }
 
@@ -7023,7 +7679,7 @@ function renderLiveFeedbackStatus(): string {
   if (mcpMode !== 'local' || !feedbackSession) return '';
   const stopped = feedbackSession.state === 'stopped';
   const label = stopped ? 'Stopped' : feedbackSession.state === 'waiting' ? 'Waiting for feedback' : 'Implementing';
-  const detail = stopped ? 'The extension cannot cancel commands already running in your agent; they may still finish. Run /design-mode again to start a new loop.' : feedbackSession.state === 'waiting' ? 'Make your edits, then Send to your AI agent.' : 'You can keep editing. Send the next round when the agent is waiting.';
+  const detail = stopped ? 'The extension cannot cancel commands already running in your agent; they may still finish. Run /design-mode again to start a new loop.' : feedbackSession.state === 'waiting' ? 'Make your edits, then press Send to agent.' : 'You can keep editing. Send the next round when the agent is waiting.';
   return '<div style="padding:8px 12px 0;display:flex;gap:8px;align-items:center;">' +
     '<div role="status" aria-live="polite" style="flex:1;min-width:0;font-size:10px;line-height:1.5;color:var(--dm-text-secondary);"><strong style="color:var(--dm-text);">Live feedback · ' + label + '</strong><div>' + detail + '</div></div>' +
     (stopped ? '' : '<button data-dm-action="stop-live-feedback" title="End feedback rounds. Commands already running in your agent may still finish." style="padding:6px 9px;border-radius:5px;border:1px solid var(--dm-btn-border);background:var(--dm-btn-bg);color:var(--dm-danger);font:inherit;font-size:11px;cursor:pointer;">Stop</button>') + '</div>';
@@ -7050,9 +7706,13 @@ function renderStickyBottom(): string {
   // works — the click handler is the gate, not CSS.
   const sendS = 'flex:1;padding:8px 12px;border-radius:8px;font-size:11px;font-weight:500;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:5px;' +
     (sendDis ? 'background:var(--dm-btn-bg-disabled);border:1px solid var(--dm-btn-border-disabled);color:var(--dm-text-dim);cursor:not-allowed;opacity:0.5;' : 'background:var(--dm-accent-bg);border:1px solid var(--dm-accent-border);color:var(--dm-accent);cursor:pointer;');
+  const statusDotColor = mcpState === 'connected' ? '#22c55e' : mcpState === 'running' ? '#f59e0b' : 'var(--dm-text-dim)';
+  const statusDot = (hasChanges && !previewingOriginal && Date.now() >= feedbackSentUntil)
+    ? '<span aria-hidden="true" style="width:6px;height:6px;border-radius:50%;background:' + statusDotColor + ';flex-shrink:0;"></span>'
+    : '';
   return '<div style="border-top:1px solid var(--dm-separator-strong);flex-shrink:0;background:var(--dm-bg);position:sticky;bottom:0;z-index:10;">' + renderLiveFeedbackStatus() + '<div class="dm-handoff-actions" style="display:flex;gap:8px;padding:10px 12px;">' +
-    '<button id="dm-copy-prompt-btn" data-dm-action="copy-prompt"' + (copyDis ? ' disabled aria-disabled="true"' : '') + ' title="' + escapeAttr(copyTitle) + '" style="' + copyS + '">' + icon('clipboard', 13) + ' Copy as Prompt</button>' +
-    '<button id="dm-send-agent-btn" data-dm-action="send-to-agent"' + (sendDis ? ' disabled aria-disabled="true"' : '') + ' title="' + escapeAttr(sendTitle) + '" style="' + sendS + '">' + icon('send', 13) + (Date.now() < feedbackSentUntil ? ' Sent!' : ' Send to your AI agent') + '</button></div></div>';
+    '<button id="dm-copy-prompt-btn" data-dm-action="copy-prompt"' + (copyDis ? ' disabled aria-disabled="true"' : '') + ' title="' + escapeAttr(copyTitle) + '" style="' + copyS + '">' + icon('clipboard', 13) + ' Copy as prompt</button>' +
+    '<button id="dm-send-agent-btn" data-dm-action="send-to-agent"' + (sendDis ? ' disabled aria-disabled="true"' : '') + ' title="' + escapeAttr(sendTitle) + '" style="' + sendS + '">' + icon('send', 13) + (Date.now() < feedbackSentUntil ? ' Sent!' : ' Send to agent') + statusDot + '</button></div></div>';
 }
 
 // First-run guidance for "Send to Agent": shown when the button is clicked
@@ -7170,12 +7830,20 @@ function closeSendSetup(dismissed = true) {
 // — but the OUTER wrapper HTML is fully editable. We explain that and offer
 // an opt-in to inspect the wrapper anyway (which just bypasses this notice).
 function renderSealedFrameNotice(): string {
-  return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:300px;color:var(--dm-text-dim);text-align:center;padding:40px;gap:12px;">' +
-    '<div style="color:var(--dm-text-dimmer);">' + icon('squareDashed', 32) + '</div>' +
-    '<div style="font-size:12px;font-weight:600;color:var(--dm-text-muted);">This page wraps a sandboxed HTML artifact</div>' +
-    '<div style="font-size:11px;line-height:1.55;color:var(--dm-text-dim);max-width:280px;">The visible content lives inside an <code style="font-family:SF Mono,monospace;font-size:10px;">&lt;iframe sandbox&gt;</code> with its own locked-down origin. The browser walls that off from every extension, so Design Mode can’t inspect or edit the <b>wrapped</b> content — this isn’t a bug.</div>' +
-    '<div style="font-size:11px;line-height:1.55;color:var(--dm-text-dim);max-width:280px;">You can still inspect and edit the <b>wrapper</b> HTML (the outer document). To reach the inner content, open the artifact’s own HTML file directly.</div>' +
-    '<button data-dm-action="inspect-wrapper" style="display:flex;align-items:center;gap:6px;padding:8px 14px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text-secondary);cursor:pointer;font-size:11px;font-weight:600;font-family:inherit;">' + icon('code', 13) + ' Inspect wrapper HTML</button>' +
+  return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:300px;color:var(--dm-text-dim);text-align:center;padding:24px 20px;gap:14px;">' +
+    '<div style="font-size:12px;font-weight:600;color:var(--dm-text);">Sandboxed iframe artifact</div>' +
+    '<div style="width:100%;max-width:260px;padding:10px;border:1px dashed var(--dm-separator-strong);border-radius:8px;background:var(--dm-bg-secondary);display:flex;flex-direction:column;gap:8px;text-align:left;">' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;font-size:10px;font-weight:600;color:var(--dm-text-secondary);">' +
+        '<span style="display:flex;align-items:center;gap:5px;">' + icon('code', 11) + ' Outer page HTML</span>' +
+        '<span style="padding:2px 6px;border-radius:9999px;font-size:9px;background:var(--dm-success-bg);color:var(--dm-success);">Editable</span>' +
+      '</div>' +
+      '<div style="padding:8px 10px;border:1px solid var(--dm-separator-strong);border-radius:6px;background:var(--dm-bg);display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
+        '<span style="display:flex;align-items:center;gap:5px;font-size:10px;color:var(--dm-text-dim);">' + icon('squareDashed', 11) + ' &lt;iframe sandbox&gt;</span>' +
+        '<span style="padding:2px 6px;border-radius:9999px;font-size:9px;background:var(--dm-btn-bg);color:var(--dm-text-dim);">Locked by browser</span>' +
+      '</div>' +
+    '</div>' +
+    '<div style="font-size:10px;line-height:1.5;color:var(--dm-text-dim);max-width:260px;">Extensions cannot inspect inside isolated sandbox frames. Open the artifact HTML directly to edit it, or inspect the outer wrapper below.</div>' +
+    '<button data-dm-action="inspect-wrapper" style="display:flex;align-items:center;gap:6px;padding:8px 14px;background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);border-radius:6px;color:var(--dm-text);cursor:pointer;font-size:11px;font-weight:600;font-family:inherit;">' + icon('code', 13) + ' Inspect wrapper HTML</button>' +
     '</div>';
 }
 
@@ -7187,19 +7855,10 @@ function renderLayersTab(): string {
   const visible = getVisibleLayers();
 
   const msCount = multiSelectIds.length;
-  const selectionChip = msCount > 0
-    ? '<button data-dm-action="clear-multi-select" title="Clear multi-select" style="display:flex;align-items:center;gap:4px;padding:4px 8px;background:var(--dm-accent-bg);border:1px solid var(--dm-accent-border);border-radius:6px;color:var(--dm-accent);cursor:pointer;font-size:10px;font-family:inherit;flex-shrink:0;font-weight:600;">' +
-      icon('layers', 11) +
-      '<span>' + msCount + ' selected</span>' +
-      '<span style="opacity:0.7;display:flex;">' + icon('x', 10) + '</span>' +
-      '</button>'
-    : '';
   const searchBar = '<div style="padding:8px 12px;border-bottom:1px solid var(--dm-separator);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
     '<div style="position:relative;flex:1;min-width:60px;">' +
     '<span style="position:absolute;left:8px;top:50%;transform:translateY(-50%);color:var(--dm-text-dim);display:flex;pointer-events:none;">' + icon('search', 12) + '</span>' +
     '<input type="text" class="dm-layer-search" data-dm-layer-search placeholder="Search layers..." value="' + escapeAttr(layerSearch) + '"/></div>' +
-    '<button data-dm-action="toggle-layer-multi-select" aria-label="Multi-select layers" aria-pressed="' + layerMultiSelectMode + '" title="Multi-select layers (Shift-click selects a range)" style="display:flex;align-items:center;gap:4px;padding:4px 8px;border:1px solid var(--dm-separator);border-radius:6px;background:' + (layerMultiSelectMode ? 'var(--dm-accent-bg)' : 'transparent') + ';color:' + (layerMultiSelectMode ? 'var(--dm-accent)' : 'var(--dm-text-secondary)') + ';cursor:pointer;font-size:10px;font-family:inherit;flex-shrink:0;">' + icon('checkSquare', 12) + ' Multi-select</button>' +
-    selectionChip +
     '</div>';
 
   // Visibility / state filter chips. Each chip carries a count badge so
@@ -7222,16 +7881,22 @@ function renderLayersTab(): string {
     fchip('all', 'All') + fchip('visible', 'Visible') + fchip('hidden', 'Hidden') + fchip('modified', 'Modified') +
     '</div>';
 
-  // Bulk-action toolbar — shows when multi-select has 2+ layers. Each
-  // action operates on every selected layer at once.
+  // Bulk-action toolbar — shows when multi-select has 2+ layers.
+  // Contextual visibility toggle: when selected layers are visible, only show
+  // "Hide"; when hidden, only show "Show" (if mixed, show both). Duplicate and
+  // Delete live in the top action bar and aren't duplicated here.
+  const selectedNodes = msCount >= 2
+    ? multiSelectIds.map(id => domTree.find(n => n.id === id)).filter((n): n is DomNode => !!n)
+    : [];
+  const anyVisibleSelected = selectedNodes.length === 0 || selectedNodes.some(n => n.isVisible);
+  const anyHiddenSelected = selectedNodes.some(n => !n.isVisible);
+  const bulkVisButtons = (anyHiddenSelected ? '<button data-dm-bulk-action="show-all" title="Show selected layers" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('eye', 10) + ' Show</button>' : '') +
+    (anyVisibleSelected ? '<button data-dm-bulk-action="hide-all" title="Hide selected layers" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('eyeClosed', 10) + ' Hide</button>' : '');
   const bulkBar = (msCount >= 2) ? (
-    '<div style="position:sticky;left:0;display:flex;flex-wrap:wrap;gap:4px;padding:6px 10px;border-bottom:1px solid var(--dm-separator);background:var(--dm-accent-bg);">' +
-      '<span style="font-size:9px;color:var(--dm-accent);font-weight:600;align-self:center;margin-right:4px;">' + msCount + ' selected:</span>' +
-      '<button data-dm-bulk-action="show-all" title="Make all visible" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('eye', 10) + ' Show</button>' +
-      '<button data-dm-bulk-action="hide-all" title="Hide all" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('eyeClosed', 10) + ' Hide</button>' +
-      '<button data-dm-bulk-action="duplicate-all" title="Duplicate all" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('copy', 10) + ' Duplicate</button>' +
-      '<button data-dm-bulk-action="delete-all" title="Delete all" style="padding:3px 8px;background:var(--dm-danger-bg);border:1px solid var(--dm-danger-border);border-radius:4px;color:var(--dm-danger);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('trash', 10) + ' Delete</button>' +
-      '<button data-dm-bulk-action="clear-selection" title="Exit multi-select" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;margin-left:auto;">' + icon('x', 10) + ' Clear</button>' +
+    '<div style="position:sticky;top:0;left:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--dm-separator);background:var(--dm-bg);background-image:linear-gradient(var(--dm-accent-bg),var(--dm-accent-bg));">' +
+      '<span style="font-size:9px;color:var(--dm-accent);font-weight:600;align-self:center;margin-right:2px;">' + msCount + ' selected</span>' +
+      bulkVisButtons +
+      '<button data-dm-bulk-action="clear-selection" title="Clear multi-selection" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;margin-left:auto;">' + icon('x', 10) + ' Clear selection</button>' +
     '</div>'
   ) : '';
 
@@ -7277,7 +7942,8 @@ function renderLayersTab(): string {
         : n.containerKind === 'pseudo'
           ? 'sparkles'
           : (TAG_ICON_MAP[n.tagName] || 'box');
-    const tagIcon = '<span style="color:' + (isSel ? 'var(--dm-accent)' : 'var(--dm-text-dim)') + ';display:flex;flex-shrink:0;">' + icon(tagIconName, 12) + '</span>';
+    const isSelectedRow = isSel || isMulti;
+    const tagIcon = '<span style="color:' + (isSelectedRow ? 'var(--dm-accent)' : 'var(--dm-text-dim)') + ';display:flex;flex-shrink:0;">' + icon(tagIconName, 12) + '</span>';
 
     // Indentation guides
     let guides = '';
@@ -7299,11 +7965,9 @@ function renderLayersTab(): string {
       '<button data-dm-scroll-to="' + n.id + '" title="Scroll page to this layer" aria-label="Scroll to layer" style="background:none;border:none;color:var(--dm-text-muted);cursor:pointer;display:flex;padding:2px;">' + icon('crosshair', 11) + '</button>' +
       '<button data-dm-toggle-vis="' + n.id + '" title="' + (n.isVisible ? 'Hide layer' : 'Show layer') + '" aria-label="Toggle visibility" style="background:none;border:none;color:' + (n.isVisible ? 'var(--dm-text-muted)' : 'var(--dm-accent)') + ';cursor:pointer;display:flex;padding:2px;">' + icon(n.isVisible ? 'eye' : 'eyeClosed', 12) + '</button></span>';
 
-    const tagColor = isSel ? 'var(--dm-accent)' : 'var(--dm-text-secondary)';
-    const borderColor = isSel ? 'var(--dm-accent)' : (isMulti ? 'var(--dm-accent-border)' : 'transparent');
-    const multiBadge = isMulti && !isSel
-      ? '<span title="Part of multi-select" style="color:var(--dm-accent);display:flex;flex-shrink:0;">' + icon('checkSquare', 11) + '</span>'
-      : '';
+    const tagColor = isSelectedRow ? 'var(--dm-accent)' : 'var(--dm-text-secondary)';
+    const borderColor = isSelectedRow ? 'var(--dm-accent)' : 'transparent';
+    const multiBadge = '';
     // Tracked-change indicator dot — shown when the element has any
     // tracked change (style / text / DOM / comment). Click does nothing
     // beyond the row's own select handler.
@@ -7437,13 +8101,12 @@ function renderDesignTab(): string {
     if (!pageContextInflight) {
       pageContextInflight = true;
       runInspectorAction(send({ type: 'SP_INSPECT_PAGE' }).then(r => {
-        pageContextInflight = false;
         if (r?.payload && !info && !hoverInfo) {
           info = r.payload;
           hydrateLayoutGuidesFromPayload(info);
           render();
         }
-      }));
+      }).finally(() => { pageContextInflight = false; }));
     }
     return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:300px;color:var(--dm-text-dim);text-align:center;padding:40px;"><div style="margin-bottom:12px;color:var(--dm-text-dimmer);">' + icon('crosshair', 32) + '</div><div style="font-size:12px;font-weight:500;color:var(--dm-text-muted);">Loading page context…</div><div style="font-size:11px;margin-top:4px;color:var(--dm-text-dim);">Hover any element to focus on it.</div></div>';
   }
@@ -7596,14 +8259,12 @@ function renderDesignTab(): string {
 
   // Icon section for SVG/icon elements
   const iconInfo = (displayInfo as any).iconInfo;
+  const iconFullTip = iconInfo ? `${iconInfo.library} / ${iconInfo.name}` : '';
   const iconSection = iconInfo ? sec('Icon', 'penTool',
-    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">' +
-    '<span style="font-size:10px;color:var(--dm-text-secondary);">Library:</span>' +
-    '<span style="font-size:10px;font-weight:600;color:var(--dm-accent);">' + escapeAttr(iconInfo.library) + '</span>' +
-    '</div>' +
-    '<div style="display:flex;align-items:center;gap:8px;">' +
-    '<span style="font-size:10px;color:var(--dm-text-secondary);">Icon:</span>' +
-    '<span style="font-size:11px;font-family:inherit;color:var(--dm-text);">' + escapeAttr(iconInfo.name) + '</span>' +
+    '<div style="display:flex;align-items:center;gap:6px;padding:5px 8px;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:5px;min-width:0;" data-dm-tip="' + escapeAttr(iconFullTip) + '" title="' + escapeAttr(iconFullTip) + '">' +
+      '<span style="font-size:10px;font-weight:600;color:var(--dm-accent);background:var(--dm-accent-bg);border:1px solid var(--dm-accent-border);padding:1px 6px;border-radius:4px;flex-shrink:0;">' + escapeAttr(iconInfo.library) + '</span>' +
+      '<span style="color:var(--dm-text-dim);font-size:10px;flex-shrink:0;">/</span>' +
+      '<span style="font-size:11px;font-family:inherit;color:var(--dm-text);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;">' + escapeAttr(iconInfo.name) + '</span>' +
     '</div>'
   ) : '';
 
@@ -7823,7 +8484,7 @@ function renderDesignTab(): string {
   const effectsActionsHtml = effectsAddMenuTrigger(effectsMenuOpen);
   // Freeze toggle lives in the Motion section header (moved out of the action
   // row). Page-wide: pauses every animation / transition / video on the page.
-  const freezeBtn = '<button class="dm-section-action" data-dm-action="toggle-freeze" data-active="' + (animationsFrozen ? 'true' : 'false') + '" title="' + (animationsFrozen ? 'Resume all motion on the page' : 'Pause every animation, transition and video on the page') + '">' + icon(animationsFrozen ? 'circlePlay' : 'circlePause', 12) + '</button>';
+  const freezeBtn = '<button class="dm-section-action" data-dm-action="toggle-freeze" data-dm-tip-action="freeze-animations" title="' + (animationsFrozen ? 'Resume motion' : 'Pause motion') + '" aria-label="' + (animationsFrozen ? 'Resume all motion on the page' : 'Pause every animation, transition and video on the page') + '" data-active="' + (animationsFrozen ? 'true' : 'false') + '">' + icon(animationsFrozen ? 'circlePlay' : 'circlePause', 12) + '</button>';
   const motionActionsHtml = freezeBtn + advancedToggleBtn('motion', !!advancedOpen.motion) + motionAddMenuTrigger(motionMenuOpen);
 
   // Position content \u2014 laid out on a 12-col grid:
@@ -8628,9 +9289,15 @@ function renderDesignTab(): string {
     const eyeBtn = '<button class="dm-fill-action dm-fill-action-hover" data-dm-stroke-toggle="' + idx + '" title="' + (visible ? 'Hide stroke' : 'Show stroke') + '" data-active="' + (visible ? 'true' : 'false') + '">' + icon(visible ? 'eye' : 'eyeOff', 12) + '</button>';
     const trashBtn = '<button class="dm-fill-action dm-fill-action-hover" data-dm-stroke-remove="' + idx + '" title="Remove stroke" style="color:var(--dm-danger);">' + icon('trash', 12) + '</button>';
     const grip = '<span class="dm-section-action" data-dm-stroke-drag="' + idx + '" title="Drag to reorder" style="cursor:grab;flex-shrink:0;">' + icon('gripVertical', 12) + '</span>';
-    const row = '<div class="dm-fill-row-solid">' + grip + swatchBtn + codeInput + weightCell + eyeBtn + trashBtn + '</div>';
+    const strokeRealProp = idx === 0 && strokePos === 'center' ? 'outlineColor' : colorProp;
+    const strokeBadge = renderTokenBadge(strokeRealProp, false, colorProp);
+    const strokeTokensPanel = (tokensDropdownProp === colorProp || (strokeRealProp !== colorProp && tokensDropdownProp === strokeRealProp))
+      ? renderTokensDropdown(colorProp, layer.color, strokeRealProp)
+      : '';
+    const strokeOverlay = renderTokenOverlays(strokeRealProp);
+    const row = '<div class="dm-fill-row-solid">' + grip + swatchBtn + codeInput + strokeBadge + weightCell + eyeBtn + trashBtn + '</div>';
     const colorPanel = swatchOpen ? renderColorPanel(colorProp, layer.color) : '';
-    return '<div data-dm-stroke-row="' + idx + '" draggable="true" style="margin-bottom:6px;">' + row + colorPanel + '</div>';
+    return '<div data-dm-stroke-row="' + idx + '" draggable="true" style="position:relative;margin-bottom:6px;">' + row + strokeTokensPanel + strokeOverlay + colorPanel + '</div>';
   };
   const strokeRowsHtml = strokeLayers.map(renderStrokeLayerRow).join('');
 
@@ -9074,8 +9741,12 @@ function renderChangesTab(): string {
   // can keep all of an element's edits together while preserving relative
   // age across groups.
   const groupFirstTouch = new Map<string, number>();
+  const itemSortKey = (it: ChangeItem) =>
+    it.type === 'style'
+      ? styleChangeGroupKey(it.data, changesGrouping)
+      : ((it.data as any).elementId || (it.data as any).selector || 'unknown');
   for (const it of allItemsRaw) {
-    const k = (it.data as any).elementId || (it.data as any).selector || 'unknown';
+    const k = itemSortKey(it);
     const ts = (it.data as any).timestamp || 0;
     const cur = groupFirstTouch.get(k);
     if (cur === undefined || ts < cur) groupFirstTouch.set(k, ts);
@@ -9083,8 +9754,8 @@ function renderChangesTab(): string {
   const sortItems = (a: ChangeItem, b: ChangeItem): number => {
     if (changesSort === 'newest') return ((b.data as any).timestamp || 0) - ((a.data as any).timestamp || 0);
     if (changesSort === 'element') {
-      const ka = (a.data as any).elementId || (a.data as any).selector || 'unknown';
-      const kb = (b.data as any).elementId || (b.data as any).selector || 'unknown';
+      const ka = itemSortKey(a);
+      const kb = itemSortKey(b);
       const ga = groupFirstTouch.get(ka) || 0;
       const gb = groupFirstTouch.get(kb) || 0;
       if (ga !== gb) return ga - gb;
@@ -9095,10 +9766,11 @@ function renderChangesTab(): string {
   };
   const allItems = [...allItemsRaw].sort(sortItems);
 
-  if (allItems.length === 0 && siteChangeCount() === 0) return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:300px;color:var(--dm-text-dim);text-align:center;padding:40px;">' +
+  if (allItems.length === 0 && siteChangeCount() === 0) return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:300px;color:var(--dm-text-dim);text-align:center;padding:32px 20px;">' +
       '<div style="margin-bottom:12px;color:var(--dm-text-dimmer);">' + icon('sparkles', 32) + '</div>' +
       '<div style="font-size:12px;font-weight:500;color:var(--dm-text-muted);">No changes yet</div>' +
-      '<div style="font-size:11px;margin-top:6px;color:var(--dm-text-dim);max-width:260px;line-height:1.5;">Edits you make on the page show up here, ready to copy as a prompt or send straight to your agent. Picking up where you left off? Import a previously exported JSON.</div>' +
+      '<p style="font-size:11px;margin:8px auto 0;padding:0 8px;color:var(--dm-text-dim);max-width:296px;line-height:1.5;">Edits you make on the page show up here, ready to copy as a prompt or send straight to your agent.</p>' +
+      '<p style="font-size:11px;margin:8px auto 0;padding:0 16px;color:var(--dm-text-dim);max-width:236px;line-height:1.5;">Picking up where you left off? Import a previously exported JSON.</p>' +
       // Import button mirrors the one in the populated-state action row,
       // so first-time + empty-state users can pull a saved session in
       // without any prior context.
@@ -9110,7 +9782,11 @@ function renderChangesTab(): string {
   // Apply filter (kind chips) and search (selector / property / value / text).
   const q = changesSearch.trim().toLowerCase();
   const matches = (item: ChangeItem): boolean => {
-    if (changesFilter !== 'all' && item.type !== changesFilter) return false;
+    if (changesFilter === 'token') {
+      if (item.type !== 'token' && !(item.type === 'style' && item.data.groupKind === 'consolidate')) return false;
+    } else if (changesFilter !== 'all' && item.type !== changesFilter) {
+      return false;
+    }
     // Comments sub-filter — narrows to open or resolved only when the user
     // has the resolved-filter set. Non-comment items always pass.
     if (item.type === 'comment' && commentsResolvedFilter !== 'all') {
@@ -9132,7 +9808,8 @@ function renderChangesTab(): string {
       const c = item.data;
       return c.property.toLowerCase().includes(q) ||
         (c.oldValue || '').toLowerCase().includes(q) ||
-        (c.newValue || '').toLowerCase().includes(q);
+        (c.newValue || '').toLowerCase().includes(q) ||
+        (c.groupLabel || '').toLowerCase().includes(q);
     }
     if (item.type === 'text') {
       return (item.data.attributeName || '').toLowerCase().includes(q) ||
@@ -9175,7 +9852,8 @@ function renderChangesTab(): string {
   const previewToggleTitle = previewingOriginal
     ? 'Currently previewing the original — click to show your edits'
     : 'Click to temporarily hide your edits and preview the original';
-  const previewToggleBtn = '<button data-dm-action="' + previewToggleAction + '" title="' + previewToggleTitle + '" style="' + (previewingOriginal ? inactiveStyle : activeStyle) + '">' + icon(previewingOriginal ? 'eyeOff' : 'eye', 10) + ' Changes</button>';
+  const previewToggleTip = previewingOriginal ? 'Show edits' : 'Preview original';
+  const previewToggleBtn = '<button data-dm-action="' + previewToggleAction + '" data-dm-tip="' + previewToggleTip + '" data-dm-tip-action="toggle-original" title="' + previewToggleTitle + '" style="' + (previewingOriginal ? inactiveStyle : activeStyle) + '">' + icon(previewingOriginal ? 'eyeOff' : 'eye', 10) + ' Changes</button>';
   const previewBanner = previewingOriginal
     ? '<div style="padding:6px 12px;background:var(--dm-accent-bg);border-bottom:1px solid var(--dm-accent-border);font-size:10px;color:var(--dm-accent);text-align:center;">Previewing original — click Changes to see your edits</div>'
     : '';
@@ -9237,11 +9915,12 @@ function renderChangesTab(): string {
     text: allItems.filter(i => i.type === 'text').length,
     dom: allItems.filter(i => i.type === 'dom').length,
     comment: allItems.filter(i => i.type === 'comment').length,
-    token: allItems.filter(i => i.type === 'token').length,
+    token: allItems.filter(i => i.type === 'token' || (i.type === 'style' && i.data.groupKind === 'consolidate')).length,
   };
-  const fchip = (f: ChangesFilter, label: string) => {
+  const fchip = (f: ChangesFilter, label: string, alwaysShow = false) => {
     const active = changesFilter === f;
     const n = counts[f];
+    if (!alwaysShow && n === 0 && !active) return '';
     return '<button data-dm-changes-filter="' + f + '" style="padding:3px 9px;background:' + (active ? 'var(--dm-accent-bg)' : 'transparent') +
       ';border:1px solid ' + (active ? 'var(--dm-accent-border)' : 'var(--dm-separator)') +
       ';border-radius:9999px;color:' + (active ? 'var(--dm-accent)' : 'var(--dm-text-secondary)') +
@@ -9249,7 +9928,7 @@ function renderChangesTab(): string {
       label + ' <span style="opacity:0.6;">' + n + '</span></button>';
   };
   const filterChipsRow = '<div style="display:flex;gap:4px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--dm-separator);flex-wrap:wrap;">' +
-    fchip('all', 'All') + fchip('style', 'Appearance') + fchip('text', 'Text') + fchip('dom', 'DOM') + fchip('comment', 'Comments') + fchip('token', 'Tokens') +
+    fchip('all', 'All', true) + fchip('style', 'Appearance') + fchip('text', 'Text') + fchip('dom', 'DOM') + fchip('comment', 'Comments') + fchip('token', 'Tokens') +
     '</div>';
 
   // Comments sub-filter — only renders when the kind filter is 'all' (and
@@ -9421,12 +10100,19 @@ function renderChangesTab(): string {
       })),
     }, liveElementIds, domTree.length > 0, activeRouteKey);
 
+    const isConsolidateGroup = key.startsWith('consolidate:');
+    const consolidateIcon = isConsolidateGroup
+      ? '<span style="color:var(--dm-purple);display:flex;flex-shrink:0;" title="Design system consolidation">' + icon('wand', 10) + '</span>' +
+        '<span style="font-size:8px;padding:1px 5px;border-radius:9999px;background:var(--dm-purple-bg,rgba(139,92,246,0.14));border:1px solid var(--dm-purple-border,rgba(139,92,246,0.28));color:var(--dm-purple);font-weight:600;letter-spacing:0.35px;flex-shrink:0;">DESIGN SYSTEM</span>'
+      : '';
+
     const header = componentHeader + '<div class="dm-change-group-header" data-dm-change-group="' + escapeAttr(key) + '"' + (isStale ? ' style="opacity:0.7;"' : '') + '>' +
       '<span style="color:var(--dm-text-dim);display:flex;">' + icon(chevIcon as keyof typeof icons, 10) + '</span>' +
-      '<span style="font-family:inherit;font-size:10px;color:var(--dm-text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="' + escapeAttr(group.selector) + (isStale ? ' (element no longer reachable)' : '') + '">' + escapeAttr(group.label || group.selector) + '</span>' +
+      consolidateIcon +
+      '<span style="font-family:inherit;font-size:10px;color:' + (isConsolidateGroup ? 'var(--dm-text)' : 'var(--dm-text-secondary)') + ';overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;' + (isConsolidateGroup ? 'font-weight:500;' : '') + '" title="' + escapeAttr(isConsolidateGroup ? group.label + ' — design system token consolidation across ' + count + ' occurrences' : (group.selector + (isStale ? ' (element no longer reachable)' : ''))) + '">' + escapeAttr(group.label || group.selector) + '</span>' +
       (isStale ? '<span style="font-size:8px;padding:1px 6px;border-radius:9999px;background:rgba(0,0,0,0.06);color:var(--dm-text-dim);font-weight:600;text-transform:uppercase;letter-spacing:0.4px;flex-shrink:0;">stale</span>' : '') +
-      '<span style="font-size:9px;background:var(--dm-accent-bg);color:var(--dm-accent);border-radius:8px;padding:1px 6px;flex-shrink:0;">' + count + '</span>' +
-      (group.elementId ? '<button data-dm-select-change-el="' + escapeAttr(group.elementId) + '" title="Select element" style="background:none;border:none;color:var(--dm-text-dim);cursor:pointer;display:flex;padding:2px;flex-shrink:0;">' + icon('crosshair', 10) + '</button>' : '') +
+      '<span style="font-size:9px;background:' + (isConsolidateGroup ? 'var(--dm-purple-bg,rgba(139,92,246,0.14))' : 'var(--dm-accent-bg)') + ';color:' + (isConsolidateGroup ? 'var(--dm-purple)' : 'var(--dm-accent)') + ';border-radius:8px;padding:1px 6px;flex-shrink:0;">' + count + '</span>' +
+      (group.elementId && !isConsolidateGroup ? '<button data-dm-select-change-el="' + escapeAttr(group.elementId) + '" title="Select element" style="background:none;border:none;color:var(--dm-text-dim);cursor:pointer;display:flex;padding:2px;flex-shrink:0;">' + icon('crosshair', 10) + '</button>' : '') +
       '<button data-dm-revert-group="' + escapeAttr(key) + '" title="Revert all changes in this group" style="background:none;border:none;color:var(--dm-danger);cursor:pointer;display:flex;padding:2px;flex-shrink:0;">' + icon('trash', 10) + '</button>' +
       '</div>';
 
@@ -9860,7 +10546,7 @@ function renderSettingsView(): string {
     '</div></div>' +
     (!launchCapabilities.floating ? '' :
     '<div style="' + sS + '"><div style="' + sT + '">Launch</div>' +
-    '<div style="font-size:10px;color:var(--dm-text-dim);margin-bottom:8px;">Where the toolbar icon and Alt+D open Design Mode. Pin on top starts a floating opener — your browser needs a click in that window to pin.</div>' +
+    '<div style="font-size:10px;color:var(--dm-text-dim);margin-bottom:8px;">Where the toolbar icon and browser shortcut (Alt+D by default) open Design Mode. Pin on top starts a floating opener — your browser needs a click in that window to pin.</div>' +
     '<div role="group" aria-label="Launch surface" style="display:flex;gap:4px;">' +
     '<button data-dm-launch-surface="side-panel" aria-pressed="' + (launchSurface === 'side-panel') + '" style="' + (launchSurface === 'side-panel' ? activeBtn : inactiveBtn) + '">Side panel</button>' +
     '<button data-dm-launch-surface="floating" aria-pressed="' + (launchSurface === 'floating') + '" style="' + (launchSurface === 'floating' ? activeBtn : inactiveBtn) + '">Floating</button>' +
@@ -9934,17 +10620,33 @@ const IS_MAC = /mac/i.test(
   (navigator as any).userAgentData?.platform || navigator.platform || navigator.userAgent || ''
 );
 
-// Format one shortcut's modifiers + key as a row of <kbd> chips.
-function shortcutChips(sc: { key: string; modifiers: readonly string[] }): string {
-  const modLabel: Record<string, string> = IS_MAC
-    ? { alt: '⌥', ctrl: '⌘', meta: '⌘', shift: '⇧' }
-    : { alt: 'Alt', ctrl: 'Ctrl', meta: '⌘', shift: 'Shift' };
-  const keyLabel: Record<string, string> = { Escape: 'Esc', Delete: 'Del', ArrowUp: '↑', ArrowDown: '↓', Enter: 'Enter' };
-  const parts = [...(sc.modifiers || []).map(m => modLabel[m] || m), keyLabel[sc.key] || sc.key.toUpperCase()];
-  const kbd = 'display:inline-flex;align-items:center;min-width:18px;height:20px;padding:0 6px;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-bottom-width:2px;border-radius:4px;font-size:10px;font-weight:600;font-family:inherit;color:var(--dm-text);justify-content:center;';
-  // Mac uses glyphs with no separator (⌘⇧Z); other platforms join with "+".
-  const sep = IS_MAC ? '<span style="display:inline-block;width:2px;"></span>' : '<span style="color:var(--dm-text-dim);font-size:9px;margin:0 1px;">+</span>';
-  return parts.map(p => '<kbd style="' + kbd + '">' + escapeAttr(p) + '</kbd>').join(sep);
+// Format one shortcut's modifiers + key as a row of <kbd> chips using Lucide keycap icons.
+function shortcutKeycap(contentHtml: string, compact: boolean): string {
+  const kbd = compact
+    ? 'display:inline-flex;align-items:center;justify-content:center;min-width:15px;height:16px;padding:0 4px;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:3px;font-size:9px;font-weight:600;font-family:inherit;color:var(--dm-text);line-height:1;'
+    : 'display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:20px;padding:0 6px;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-bottom-width:2px;border-radius:4px;font-size:10px;font-weight:600;font-family:inherit;color:var(--dm-text);line-height:1;';
+  return '<kbd style="' + kbd + '">' + contentHtml + '</kbd>';
+}
+
+function shortcutChips(sc: { key: string; modifiers: readonly string[] }, compact = false): string {
+  const icoSize = compact ? 10 : 11;
+  const modPart = (m: string): string => {
+    if (m === 'meta' || (m === 'ctrl' && IS_MAC)) return icon('command', icoSize);
+    if (m === 'ctrl') return 'Ctrl';
+    if (m === 'alt') return IS_MAC ? icon('option', icoSize) : 'Alt';
+    if (m === 'shift') return IS_MAC ? icon('arrowBigUp', icoSize) : 'Shift';
+    return escapeAttr(m);
+  };
+  const keyLabel: Record<string, string> = { Escape: 'Esc', ArrowUp: '↑', ArrowDown: '↓', Enter: 'Enter' };
+  const keyPart = (key: string): string => {
+    if (key === 'Delete') return IS_MAC ? icon('deleteKey', icoSize + 1) : icon('deleteKey', icoSize + 1) + '<span style="margin-left:3px;">Del</span>';
+    return escapeAttr(keyLabel[key] || key.toUpperCase());
+  };
+  const parts = [...(sc.modifiers || []).map(modPart), keyPart(sc.key)];
+  const sep = IS_MAC
+    ? '<span style="display:inline-block;width:2px;"></span>'
+    : '<span style="color:var(--dm-text-dim);font-size:9px;margin:0 1px;">+</span>';
+  return '<span style="display:inline-flex;align-items:center;flex-shrink:0;">' + parts.map(p => shortcutKeycap(p, compact)).join(sep) + '</span>';
 }
 
 // Popover card listing every keyboard shortcut, grouped by category — driven
@@ -9953,16 +10655,67 @@ function shortcutChips(sc: { key: string; modifiers: readonly string[] }): strin
 // Keys that can't become Chrome-configurable commands: bare keys (Esc/Delete)
 // and the page-native undo/redo combos. They render in a separate, clearly
 // non-remappable "Fixed" group.
+// Parse a browser-reported `commands.getAll()` shortcut string (e.g. "⌥D" or
+// "Alt+Shift+D") into key + modifiers so it renders with matching keycaps.
+function parseCommandShortcutString(raw: string): { key: string; modifiers: string[] } | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const modifiers: string[] = [];
+  if (s.includes('+')) {
+    const parts = s.split('+').map(p => p.trim()).filter(Boolean);
+    const rawKey = parts.pop() || '';
+    for (const m of parts) {
+      const low = m.toLowerCase();
+      if (low === 'ctrl' || low === 'control') modifiers.push('ctrl');
+      else if (low === 'macctrl') modifiers.push('ctrl');
+      else if (low === 'command' || low === 'cmd' || low === 'meta') modifiers.push('meta');
+      else if (low === 'alt' || low === 'option') modifiers.push('alt');
+      else if (low === 'shift') modifiers.push('shift');
+    }
+    return rawKey ? { key: rawKey, modifiers } : null;
+  }
+  let rest = s;
+  const glyphMap: Array<[string, string]> = [['⌃', 'ctrl'], ['⌥', 'alt'], ['⇧', 'shift'], ['⌘', 'meta']];
+  for (const [glyph, mod] of glyphMap) {
+    if (rest.includes(glyph)) {
+      modifiers.push(mod);
+      rest = rest.split(glyph).join('');
+    }
+  }
+  rest = rest.trim();
+  return rest ? { key: rest, modifiers } : null;
+}
+
 const FIXED_SHORTCUT_ACTIONS = new Set(['deselect', 'delete-element', 'undo', 'redo']);
 
 function renderShortcutsPopover(): string {
   if (!shortcutsOpen) return '';
-  const row = (sc: typeof DEFAULT_SHORTCUTS[number]) =>
-    '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;">' +
-    '<span style="font-size:11px;color:var(--dm-text);">' + escapeAttr(sc.label) + '</span>' +
-    '<span style="display:inline-flex;align-items:center;flex-shrink:0;">' + shortcutChips(sc) + '</span>' +
-    '</div>';
-  // Remappable shortcuts, grouped by category.
+  const row = (sc: typeof DEFAULT_SHORTCUTS[number]) => {
+    if (sc.action === 'toggle-design-mode') {
+      if (IS_SAFARI) {
+        return '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;">' +
+          '<span style="font-size:11px;color:var(--dm-text);">Open Web Inspector</span>' +
+          shortcutChips({ key: 'i', modifiers: ['alt', 'meta'] }) +
+          '</div>';
+      }
+      const liveRaw = browserCommandsLoaded ? browserCommandsMap['_execute_action'] : undefined;
+      const liveParsed = liveRaw ? parseCommandShortcutString(liveRaw) : null;
+      const chipHtml = browserCommandsLoaded
+        ? (liveParsed
+            ? shortcutChips(liveParsed)
+            : '<span style="font-size:10px;color:var(--dm-text-dim);padding:2px 6px;border-radius:4px;border:1px dashed var(--dm-separator-strong);">Set in browser</span>')
+        : shortcutChips(sc);
+      return '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;">' +
+        '<span style="font-size:11px;color:var(--dm-text);">' + escapeAttr(sc.label) + '</span>' +
+        chipHtml +
+        '</div>';
+    }
+    return '<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:5px 0;">' +
+      '<span style="font-size:11px;color:var(--dm-text);">' + escapeAttr(sc.label) + '</span>' +
+      shortcutChips(sc) +
+      '</div>';
+  };
+  // Category-grouped shortcuts.
   const cats: string[] = [];
   const byCat = new Map<string, typeof DEFAULT_SHORTCUTS[number][]>();
   for (const sc of DEFAULT_SHORTCUTS) {
@@ -10024,23 +10777,30 @@ function renderHelpView(): string {
 }
 
 function renderFileAccessView(): string {
-  const card = 'background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);border-radius:8px;padding:14px;';
+  const card = 'background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);border-radius:8px;padding:14px;display:flex;flex-direction:column;gap:12px;';
   const primaryBtn = 'display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:10px 12px;background:var(--dm-text);border:1px solid var(--dm-text);border-radius:6px;color:var(--dm-bg);cursor:pointer;font-size:12px;font-weight:600;font-family:inherit;';
-  const step = (text: string) =>
-    '<li style="margin:0 0 8px 0;font-size:12px;line-height:1.5;color:var(--dm-text-secondary);">' + text + '</li>';
+  const toggleTitle = IS_FIREFOX ? 'Access local files on your computer' : 'Allow access to file URLs';
+  const mockup = '<div style="padding:10px 12px;border-radius:7px;background:var(--dm-bg);border:1px solid var(--dm-separator-strong);display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+    '<div style="min-width:0;">' +
+      '<div style="font-size:11px;font-weight:600;color:var(--dm-text);">' + toggleTitle + '</div>' +
+      '<div style="font-size:9px;color:var(--dm-text-dim);margin-top:2px;">' + (IS_FIREFOX ? 'about:addons → Permissions' : 'Extension settings → Permissions') + '</div>' +
+    '</div>' +
+    '<span aria-hidden="true" style="width:28px;height:16px;border-radius:9999px;background:var(--dm-accent);display:inline-flex;align-items:center;justify-content:flex-end;padding:2px;flex-shrink:0;">' +
+      '<span style="width:12px;height:12px;border-radius:50%;background:#fff;"></span>' +
+    '</span>' +
+  '</div>';
 
   return '<div style="padding:16px;">' +
-    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;">' +
+    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:14px;">' +
     '<span style="display:flex;color:var(--dm-text-secondary);">' + icon('fileText', 14) + '</span>' +
     '<span style="font-size:14px;font-weight:600;color:var(--dm-text);">Local file</span></div>' +
     '<div style="' + card + '">' +
-    '<p style="margin:0 0 12px 0;font-size:12px;line-height:1.5;color:var(--dm-text-secondary);">' +
-    (IS_FIREFOX ? 'Firefox has not allowed Design Mode to access this local file. Enable local-file access in the add-on’s permissions:' : 'Chrome blocks extensions from local files by default. To edit this file, allow Design Mode to access file URLs:') + '</p>' +
-    '<ol style="margin:0 0 12px 0;padding-left:18px;">' +
-    step(IS_FIREFOX ? 'Type <strong style="color:var(--dm-text);">about:addons</strong> in Firefox’s address bar, select Design Mode, then open <strong style="color:var(--dm-text);">Permissions</strong>.' : 'Open Design Mode’s extension settings — the button below takes you there.') +
-    step('Turn on <strong style="color:var(--dm-text);">“' + (IS_FIREFOX ? 'Access local files on your computer' : 'Allow access to file URLs') + '”</strong>.') +
-    step(IS_FIREFOX ? 'Come back to this file tab, reload the page, and reopen the sidebar.' : 'Chrome reloads the extension — come back to this tab and reopen the panel.') +
-    '</ol>' +
+    mockup +
+    '<div style="font-size:11px;line-height:1.5;color:var(--dm-text-secondary);">' +
+    (IS_FIREFOX
+      ? 'Flip this permission ON in <strong style="color:var(--dm-text);">about:addons</strong>, then reload this tab.'
+      : 'Turn on <strong style="color:var(--dm-text);">Allow access to file URLs</strong>, then reload this file tab.') +
+    '</div>' +
     (IS_FIREFOX ? '' : '<button data-dm-action="open-file-access-settings" style="' + primaryBtn + '">Open extension settings ' + icon('externalLink', 12) + '</button>') +
     '</div>' +
     '</div>';
@@ -10052,32 +10812,8 @@ function renderFileAccessView(): string {
 // (turn touch emulation off; width is irrelevant) and a "Continue anyway"
 // escape. Auto-dismisses when hover returns (applyHoverAvailable resets it).
 function renderHoverGuideView(): string {
-  const card = 'background:var(--dm-bg-secondary);border:1px solid var(--dm-separator);border-radius:8px;padding:14px;';
-  const primaryBtn = 'display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:10px 12px;background:var(--dm-text);border:1px solid var(--dm-text);border-radius:6px;color:var(--dm-bg);cursor:pointer;font-size:12px;font-weight:600;font-family:inherit;';
-  const b = (t: string) => '<strong style="color:var(--dm-text);">' + t + '</strong>';
-  const li = (t: string) => '<li style="margin:0 0 6px 0;font-size:12px;line-height:1.5;color:var(--dm-text-secondary);">' + t + '</li>';
-
-  const steps = IS_SAFARI
-    ? li('Leave touch emulation and return to a normal macOS Safari webpage for mouse hover. Dock Web Inspector and use Design Mode’s own picker.')
-    : IS_FIREFOX
-    ? li('In the ' + b('Responsive Design Mode') + ' toolbar, click the ' + b('touch simulation') + ' button (the finger / pointer icon) to turn it ' + b('off') + '.') +
-      li('Keep any width you like — only touch simulation matters for hover.')
-    : li('Click the ' + b('⋮') + ' menu in the device toolbar, then ' + b('Add device type') + ' (skip if you see ' + b('Remove device type') + ' already there).') +
-      li('Open the ' + b('device type') + ' dropdown and pick ' + b('Desktop') + ' or ' + b('Mobile (no touch)') + '.') +
-      li('Keep ' + b('Dimensions') + ' on ' + b('Responsive') + ' and drag to any width — width doesn’t affect hover.');
-
-  return '<div style="padding:16px;">' +
-    '<div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;">' +
-    '<span style="display:flex;color:var(--dm-text-secondary);">' + icon('mousePointer2', 14) + '</span>' +
-    '<span style="font-size:14px;font-weight:600;color:var(--dm-text);">Hover is off in responsive mode</span></div>' +
-    '<div style="' + card + '">' +
-    '<p style="margin:0 0 10px 0;font-size:12px;line-height:1.5;color:var(--dm-text-secondary);">Your browser is emulating touch, and touch has no hover — so element preview is off. Tapping still selects.</p>' +
-    '<p style="margin:0 0 6px 0;font-size:11px;font-weight:600;color:var(--dm-text-muted);text-transform:uppercase;letter-spacing:0.3px;">Get hover back</p>' +
-    '<ul style="margin:0 0 12px 0;padding-left:18px;">' + steps + '</ul>' +
-    '<p style="font-size:12px;line-height:1.5;color:var(--dm-text-secondary);">The panel returns to normal on its own when hover is available again.</p>' +
-    '<button data-dm-action="hover-guide-proceed" style="' + primaryBtn + '">Continue anyway — tap to select</button>' +
-    '</div>' +
-    '</div>';
+  const browser = IS_SAFARI ? 'safari' : IS_FIREFOX ? 'firefox' : 'chrome';
+  return renderHoverGuideMarkup({ browser, consentChecked: hoverGuideConsent }, { icon });
 }
 
 function renderContributeView(): string {
@@ -10314,6 +11050,15 @@ function render() {
       // Preserve focused inputs and contenteditables across re-render so
       // typing isn't interrupted (cursor position, selection, etc).
       if (fromEl === document.activeElement) {
+        if (fromEl.tagName === 'SELECT' && fromEl.hasAttribute('data-dm-detected-replace')) {
+          if (
+            fromEl.getAttribute('data-mapped') !== toEl.getAttribute('data-mapped') ||
+            fromEl.getAttribute('data-dm-mapped-val') !== toEl.getAttribute('data-dm-mapped-val')
+          ) {
+            return true;
+          }
+          return false;
+        }
         if (fromEl.tagName === 'INPUT' || fromEl.tagName === 'TEXTAREA' || fromEl.tagName === 'SELECT') return false;
         if ((fromEl as HTMLElement).isContentEditable) {
           // EXCEPTION: the typography richtext editor stamps the
@@ -10330,6 +11075,12 @@ function render() {
         }
       }
       return true;
+    },
+    onElUpdated(el) {
+      if (el.tagName === 'SELECT' && el.hasAttribute('data-dm-detected-replace')) {
+        const mappedVal = el.getAttribute('data-dm-mapped-val');
+        if (mappedVal !== null) (el as HTMLSelectElement).value = mappedVal;
+      }
     },
   });
 
@@ -10409,7 +11160,7 @@ function setupDelegation() {
   // fields keep their native hints (they already have visible labels).
   const hoverTip = document.createElement('div');
   hoverTip.setAttribute('role', 'tooltip');
-  hoverTip.style.cssText = 'position:fixed;z-index:100000;pointer-events:none;background:var(--dm-bg-active);color:var(--dm-text);border:1px solid var(--dm-separator-strong);font-size:10px;font-weight:500;font-family:inherit;line-height:1.3;padding:3px 7px;border-radius:5px;box-shadow:0 2px 10px rgba(0,0,0,0.3);white-space:nowrap;max-width:220px;overflow:hidden;text-overflow:ellipsis;visibility:hidden;opacity:0;transition:opacity 0.08s;';
+  hoverTip.style.cssText = 'position:fixed;z-index:100000;pointer-events:none;background:var(--dm-bg);color:var(--dm-text);border:1px solid var(--dm-separator-strong);font-size:10px;font-weight:500;font-family:inherit;line-height:1.3;padding:4px 8px;border-radius:6px;box-shadow:0 4px 14px rgba(0,0,0,0.32);white-space:nowrap;max-width:260px;display:flex;align-items:center;gap:6px;visibility:hidden;opacity:0;transition:opacity 0.08s;';
   document.body.appendChild(hoverTip);
   let hoverTipTarget: HTMLElement | null = null;
 
@@ -10441,10 +11192,10 @@ function setupDelegation() {
   };
 
   root.addEventListener('mouseover', (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-dm-tip], [title]');
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-dm-tip], [data-dm-tip-action], [title]');
     if (!el || el === hoverTipTarget || !root.contains(el)) return;
     const tag = el.tagName;
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if ((tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') && !el.dataset.dmTip) return;
     // Text buttons ("+ Add fill", "CSS", "Truncate") explain themselves; only
     // icon-only controls get a label. An explicit data-dm-tip always wins.
     if (!el.dataset.dmTip && /[a-z0-9]/i.test(el.textContent || '')) return;
@@ -10456,7 +11207,9 @@ function setupDelegation() {
     // Suppress the slow native tooltip while ours is showing.
     const native = el.getAttribute('title');
     if (native != null) { el.dataset.dmTitleStash = native; el.removeAttribute('title'); }
-    hoverTip.textContent = label;
+    const tipAction = el.dataset.dmTipAction;
+    const sc = tipAction ? getShortcuts().find(s => s.action === tipAction) : undefined;
+    hoverTip.innerHTML = '<span>' + escapeAttr(label) + '</span>' + (sc ? shortcutChips(sc, true) : '');
     // Measure first (visibility:hidden still lays out), then place + reveal.
     const r = el.getBoundingClientRect();
     hoverTip.style.left = '0px';
@@ -10588,7 +11341,8 @@ function setupDelegation() {
           break;
         }
         case 'inspect-wrapper': inspectWrapperOptedIn = true; runInspectorAction(refreshDomTree(operation)); break;
-        case 'hover-guide-proceed': hoverGuideProceeded = true; render(); break;
+        case 'hover-guide-consent': hoverGuideConsent = (actionBtn as HTMLInputElement).checked; render(); break;
+        case 'hover-guide-proceed': if (hoverGuideConsent) { hoverGuideProceeded = true; render(); } break;
         case 'copy-prompt': runInspectorAction(copyPrompt(operation)); break;
         case 'send-to-agent': runInspectorAction(sendToAgent(operation)); break;
         case 'stop-live-feedback': void runInspectorAction(stopLiveFeedback(operation)); break;
@@ -10860,7 +11614,20 @@ function setupDelegation() {
           }).catch((error: Error) => showCaptureToast('error', 'Could not dock the panel: ' + error.message + '. The pinned window is still open.')));
           break;
         }
-        case 'show-shortcuts': if (helpOpen) trackFeature({ feature: 'help', outcome: 'attempt', target: 'shortcuts' }); shortcutsOpen = true; render(); break;
+        case 'show-shortcuts':
+          if (helpOpen) trackFeature({ feature: 'help', outcome: 'attempt', target: 'shortcuts' });
+          shortcutsOpen = true;
+          if (!IS_SAFARI && !browserCommandsLoaded) {
+            browser.runtime.sendMessage({ type: 'SP_GET_BROWSER_COMMANDS' }).then((res: any) => {
+              browserCommandsLoaded = true;
+              if (Array.isArray(res?.commands)) {
+                for (const c of res.commands) if (c?.name) browserCommandsMap[c.name] = String(c.shortcut || '');
+              }
+              if (shortcutsOpen) render();
+            }).catch(() => {});
+          }
+          render();
+          break;
         case 'close-shortcuts': shortcutsOpen = false; render(); break;
         case 'noop': break;
         // Cloud-mode auth flow. Register mints a fresh device token via
@@ -10969,28 +11736,13 @@ function setupDelegation() {
         }
         // Tokens / Design system panel
         case 'open-tokens':
-          tokensOpen = true;
-          tokensFocusVar = null;
-          // Restore the user's last-active tab within the session.
-          browser.storage?.session?.get?.(['dm-tokens-tab'])?.then((r: any) => {
-            const t = r?.['dm-tokens-tab'];
-            if (t === 'declared' || t === 'detected' || t === 'defined') tokensTab = t;
-            render();
-          });
-          // Force a refetch each time the panel opens — the page may have
-          // changed (theme switch, route nav) since the last open.
-          designSystem = null;
-          runInspectorAction(refreshDesignSystem(true, operation));
-          runInspectorAction(refreshCustomPresets(operation));
-          render();
+          openTokensDrawer(operation);
           break;
         case 'toggle-matching-layers':
           void runInspectorAction(toggleMatchingLayers((actionBtn as HTMLInputElement).checked, operation));
           break;
         case 'close-tokens':
-          tokensOpen = false;
-          tokensFocusVar = null;
-          render();
+          closeTokensDrawer();
           break;
         case 'refresh-tokens':
           designSystem = null;
@@ -11098,15 +11850,22 @@ function setupDelegation() {
         }
         case 'tokens-export': {
           if (!designSystem) break;
-          const payload = {
-            version: 1,
-            kind: 'design-mode-design-system',
+          const exported = buildFilteredDesignSystemExport({
+            ds: designSystem,
+            presets: customPresets,
+            activeTab: tokensTab,
+            tokenFilter,
+            tokenSystemFilter,
+            tokenScopeFilter,
+            tokenUsedOnlyFilter,
+            editedTokens,
             url: pinnedDomain || '',
-            exportedAt: Date.now(),
-            tokens: designSystem.tokens,
-            scales: designSystem.scales,
-          };
-          const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+          });
+          if (exported.count === 0) {
+            showCaptureToast('error', 'No matching items to export for the current filters.');
+            break;
+          }
+          const blob = new Blob([JSON.stringify(exported.payload, null, 2)], { type: 'application/json' });
           const url = URL.createObjectURL(blob);
           const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
           const a = document.createElement('a');
@@ -11114,7 +11873,7 @@ function setupDelegation() {
           a.download = 'design-system-' + stamp + '.json';
           a.click();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
-          showCaptureToast('success', 'Exported ' + designSystem.tokens.length + ' tokens.');
+          showCaptureToast('success', 'Exported ' + exported.summary + '.');
           break;
         }
         // v1.2: Computed CSS
@@ -11131,11 +11890,11 @@ function setupDelegation() {
           break;
         // v1.2: Before/After
         case 'preview-original': {
-          runInspectorAction(send({ type: 'SP_PREVIEW_ORIGINAL' }, operation).then(() => { previewingOriginal = true; render(); }));
+          toggleOriginalPreview(true, operation);
           break;
         }
         case 'restore-changes': {
-          runInspectorAction(send({ type: 'SP_RESTORE_CHANGES' }, operation).then(() => { previewingOriginal = false; render(); }));
+          toggleOriginalPreview(false, operation);
           break;
         }
         // v1.2: Shadow actions
@@ -11623,6 +12382,91 @@ function setupDelegation() {
       }));
       return;
     }
+
+    // Tokens panel — toggle alias re-link / jump / detach popover.
+    const aliasTriggerBtn = target.closest<HTMLElement>('[data-dm-token-alias-trigger]');
+    if (aliasTriggerBtn) {
+      const cssVar = aliasTriggerBtn.dataset.dmTokenAliasTrigger!;
+      const scopeSelector = aliasTriggerBtn.dataset.dmTokenScope || ':root';
+      const key = tokenEditKey(scopeSelector, cssVar);
+      tokenAliasPickerKey = tokenAliasPickerKey === key ? null : key;
+      tokenAliasSearch = '';
+      render();
+      if (tokenAliasPickerKey) {
+        setTimeout(() => {
+          const inp = root.querySelector<HTMLInputElement>('[data-dm-token-alias-search]');
+          inp?.focus();
+        }, 0);
+      }
+      return;
+    }
+
+    // Tokens panel — re-link alias to a target CSS variable (`var(--target)`).
+    const aliasPickBtn = target.closest<HTMLElement>('[data-dm-token-alias-pick]');
+    if (aliasPickBtn) {
+      const targetVar = aliasPickBtn.dataset.dmTokenAliasPick!;
+      const cssVar = aliasPickBtn.dataset.dmTokenFor!;
+      const scopeSelector = aliasPickBtn.dataset.dmTokenScope || ':root';
+      const nextVal = 'var(' + targetVar + ')';
+      editedTokens.set(tokenEditKey(scopeSelector, cssVar), nextVal);
+      tokenAliasPickerKey = null;
+      tokenAliasSearch = '';
+      runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar, value: nextVal, scopeSelector }, operation).then((r: any) => {
+        if (r?.tokenChanges) tokenChanges = r.tokenChanges;
+        if (r?.undoCount != null) undoCount = r.undoCount;
+        if (r?.redoCount != null) redoCount = r.redoCount;
+        designSystem = null;
+        return refreshDesignSystem(true, operation);
+      }));
+      return;
+    }
+
+    // Tokens panel — jump from an alias pill to the source base token row.
+    const aliasJumpBtn = target.closest<HTMLElement>('[data-dm-token-alias-jump]');
+    if (aliasJumpBtn) {
+      const targetVar = aliasJumpBtn.dataset.dmTokenAliasJump!;
+      tokenAliasPickerKey = null;
+      tokenAliasSearch = '';
+      tokenSystemFilter = null;
+      tokenSearch = '';
+      const targetTok = designSystem?.tokens.find(tk => tk.cssVar === targetVar);
+      if (targetTok && tokenFilter !== 'all' && targetTok.group !== tokenFilter) tokenFilter = 'all';
+      if (targetTok && tokenScopeFilter !== 'all' && !targetTok.scopes.includes(tokenScopeFilter)) tokenScopeFilter = 'all';
+      if (targetTok && targetTok.scope.kind === 'component') componentTokensOpen = true;
+      tokensFocusVar = targetVar;
+      render();
+      setTimeout(() => {
+        const row = root.querySelector<HTMLElement>('[data-dm-token-row="' + CSS.escape(targetVar) + '"]');
+        row?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }, 0);
+      return;
+    }
+
+    // Tokens panel — detach alias (`var(--x)`) into an editable literal value.
+    const aliasDetachBtn = target.closest<HTMLElement>('[data-dm-token-alias-detach]');
+    if (aliasDetachBtn) {
+      const cssVar = aliasDetachBtn.dataset.dmTokenAliasDetach!;
+      const scopeSelector = aliasDetachBtn.dataset.dmTokenScope || ':root';
+      const literalVal = aliasDetachBtn.dataset.dmTokenDetachVal || '';
+      const tok = designSystem?.tokens.find(t => t.cssVar === cssVar);
+      const originalDeclared = tok?.variants.find(v => v.scope.selector === scopeSelector)?.value ?? tok?.value ?? '';
+      const commitVal = tok?.group === 'colour' ? formatEditedColorForToken(literalVal, originalDeclared) : literalVal;
+      editedTokens.set(tokenEditKey(scopeSelector, cssVar), commitVal);
+      tokenAliasPickerKey = null;
+      tokenAliasSearch = '';
+      runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar, value: commitVal, scopeSelector }, operation).then((r: any) => {
+        if (r?.tokenChanges) tokenChanges = r.tokenChanges;
+        if (r?.undoCount != null) undoCount = r.undoCount;
+        if (r?.redoCount != null) redoCount = r.redoCount;
+        render();
+        setTimeout(() => {
+          const inp = root.querySelector<HTMLInputElement>('[data-dm-token-edit="' + CSS.escape(cssVar) + '"][data-dm-token-scope="' + CSS.escape(scopeSelector) + '"]');
+          inp?.focus();
+          inp?.select();
+        }, 0);
+      }));
+      return;
+    }
     // Tokens panel — "uses" badge highlights every element on the page that
     // resolves to this token via the existing multi-select overlay system.
     const findUsesBtn = target.closest<HTMLElement>('[data-dm-token-find-uses]');
@@ -11685,20 +12529,19 @@ function setupDelegation() {
       const cssVar = tokenActionBtn.dataset.dmTokenVar!;
       const tokenScope = tokenActionBtn.dataset.dmTokenScope || ':root';
       tokenBadgeMenuProp = null;
+      tokensDropdownProp = null;
+      tokenPickerProp = null;
+      inlineTokenSearch = '';
       if (action === 'swap') {
         if (tokenGroupForProp(prop) === 'colour') tokensDropdownProp = prop;
         else tokenPickerProp = prop;
       } else if (action === 'edit') {
-        tokenPickerProp = null;
         tokensOpen = true;
         settingsOpen = false;
         helpOpen = false;
         mcpOpen = false;
         tokensTab = 'declared';
         tokensFocusVar = cssVar;
-        // Pin the panel to the scope this element resolves the token
-        // through — the same token exists on every theme, and editing any
-        // other scope's copy would leave this element unchanged.
         tokenScopeFilter = tokenScope;
         tokenSearch = cssVar;
         tokenFilter = 'all';
@@ -11708,9 +12551,6 @@ function setupDelegation() {
         designSystem = null;
         runInspectorAction(refreshDesignSystem(undefined, operation).then(() => scrollFocusedTokenIntoView()));
       } else if (action === 'detach') {
-        // computedStyles only carries longhands, so the uniform shorthand
-        // fields (padding / margin / border-radius) rebuild their value from
-        // the constituent longhands.
         const cs = info?.computedStyles;
         const uni = UNIFORM_SHORTHANDS[prop];
         const resolved = uni
@@ -11722,14 +12562,29 @@ function setupDelegation() {
       return;
     }
 
-    // Token badge — toggles its menu
+    // Bind button (unbound property ◇) or Token badge (bound ◆) — 1-click searchable switcher.
+    const tokenBindBtn = target.closest<HTMLElement>('[data-dm-token-bind]');
     const tokenBadgeBtn = target.closest<HTMLElement>('[data-dm-token-badge]');
-    if (tokenBadgeBtn) {
-      const prop = tokenBadgeBtn.dataset.dmTokenBadge!;
-      const wasOpen = tokenBadgeMenuProp === prop || tokenPickerProp === prop;
-      tokenBadgeMenuProp = wasOpen ? null : prop;
+    if (tokenBindBtn || tokenBadgeBtn) {
+      const prop = tokenBindBtn ? tokenBindBtn.dataset.dmTokenBind! : tokenBadgeBtn!.dataset.dmTokenBadge!;
+      const bindTarget = tokenBindBtn ? prop : (tokenBadgeBtn!.dataset.dmBindProp || prop);
+      const isColor = tokenGroupForProp(prop) === 'colour';
+      const wasOpen = isColor ? tokensDropdownProp === bindTarget : tokenPickerProp === prop;
+      tokenBadgeMenuProp = null;
+      tokensDropdownProp = null;
       tokenPickerProp = null;
+      inlineTokenSearch = '';
+      if (!wasOpen) {
+        if (isColor) tokensDropdownProp = bindTarget;
+        else tokenPickerProp = prop;
+      }
       render();
+      if (!wasOpen) {
+        setTimeout(() => {
+          const inp = root.querySelector<HTMLInputElement>('[data-dm-inline-token-search]');
+          if (inp) inp.focus();
+        }, 0);
+      }
       return;
     }
 
@@ -11808,7 +12663,8 @@ function setupDelegation() {
       // <button> (no .select() / .value), so we query the hex input by its
       // data attribute instead.
       setTimeout(() => {
-        const inp = root.querySelector<HTMLInputElement>('input[data-dm-color-hex="' + prop + '"]');
+        const selProp = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(prop) : prop;
+        const inp = root.querySelector<HTMLInputElement>('input[data-dm-color-hex="' + selProp + '"]');
         if (inp) {
           inp.focus();
           inp.select();
@@ -11834,11 +12690,18 @@ function setupDelegation() {
       render();
     }
 
-    // Click outside the token badge menu / swap picker closes them
-    if ((tokenBadgeMenuProp || tokenPickerProp) &&
-      !target.closest('[data-dm-token-menu]') && !target.closest('[data-dm-token-picker]') && !target.closest('[data-dm-token-badge]')) {
+    // Click outside any token popover / dropdown closes it
+    if ((tokenBadgeMenuProp || tokenPickerProp || tokensDropdownProp) &&
+      !target.closest('[data-dm-token-popover]') && !target.closest('[data-dm-token-badge]') && !target.closest('[data-dm-token-bind]') && !target.closest('[data-dm-tokens-trigger]')) {
       tokenBadgeMenuProp = null;
       tokenPickerProp = null;
+      tokensDropdownProp = null;
+      inlineTokenSearch = '';
+      render();
+    }
+    if (tokenAliasPickerKey && !target.closest('[data-dm-token-alias-popover]') && !target.closest('[data-dm-token-alias-trigger]')) {
+      tokenAliasPickerKey = null;
+      tokenAliasSearch = '';
       render();
     }
     // Click outside the multi-var shadow chip menu closes it.
@@ -12845,31 +13708,75 @@ function setupDelegation() {
     if (motionRemoveChangeBtn) {
       e.stopPropagation();
       const [trig, prop] = motionRemoveChangeBtn.dataset.dmMotionRemoveChange!.split(':');
+      const elId = info?.id || '';
+      const state = MOTION_TRIGGER_STATE[trig];
       runInspectorAction(applyStyle('__motion_' + trig + '__' + prop, '', undefined, operation));
+      // If that was the last state-variant change on this element, also remove
+      // the auto-seeded transition longhands so Motion has 0 lingering changes.
+      const remainingStateChanges = styleChanges.filter(c =>
+        c.elementId === elId && !!c.state && !(c.state === state && c.property === prop)
+      );
+      if (remainingStateChanges.length === 0) {
+        const seedProps = new Set(['transitionProperty', 'transitionDuration', 'transitionTimingFunction', 'transitionDelay', 'transitionBehavior']);
+        for (const sc of styleChanges.filter(c => c.elementId === elId && !c.state && seedProps.has(c.property))) {
+          if (sc.id) runInspectorAction(removeChange(sc.id, operation));
+        }
+      }
       return;
     }
     // Remove a whole trigger. State-family clears its variant changes; the
-    // timeline family (loop/scroll) resets the base animation longhands.
+    // timeline family (loop/scroll) removes the animation styleChange records
+    // (or falls back to resetting inline styles if the animation came from the page).
     const motionRemoveTriggerBtn = target.closest<HTMLElement>('[data-dm-motion-remove-trigger]');
     if (motionRemoveTriggerBtn) {
       e.stopPropagation();
       const trig = motionRemoveTriggerBtn.dataset.dmMotionRemoveTrigger!;
       const elId = info?.id || '';
       if (trig === 'loop') {
-        runInspectorAction(applyStyle('animationName', 'none', undefined, operation));
-        runInspectorAction(applyStyle('animationIterationCount', '1', undefined, operation));
-        runInspectorAction(applyStyle('animationDuration', '0s', undefined, operation));
+        const loopProps = new Set(['animation', 'animationName', 'animationDuration', 'animationTimingFunction', 'animationDelay', 'animationIterationCount', 'animationDirection', 'animationFillMode', 'animationPlayState']);
+        const tracked = styleChanges.filter(c => c.elementId === elId && !c.state && loopProps.has(c.property));
+        if (tracked.length > 0) {
+          for (const c of tracked) {
+            if (c.id) runInspectorAction(removeChange(c.id, operation));
+          }
+        } else {
+          runInspectorAction(applyStyle('animationName', 'none', undefined, operation));
+          runInspectorAction(applyStyle('animationIterationCount', '1', undefined, operation));
+          runInspectorAction(applyStyle('animationDuration', '0s', undefined, operation));
+        }
       } else if (trig === 'scroll') {
-        runInspectorAction(applyStyle('animationTimeline', 'auto', undefined, operation));
-        runInspectorAction(applyStyle('animationRange', 'normal', undefined, operation));
-        runInspectorAction(applyStyle('animationName', 'none', undefined, operation));
+        const scrollProps = new Set(['animation', 'animationName', 'animationDuration', 'animationTimingFunction', 'animationDelay', 'animationFillMode', 'animationTimeline', 'animationRange', 'animationRangeStart', 'animationRangeEnd', 'scrollTimeline', 'scrollTimelineName', 'scrollTimelineAxis', 'viewTimeline', 'viewTimelineName', 'viewTimelineAxis', 'viewTimelineInset', 'timelineScope']);
+        const tracked = styleChanges.filter(c => c.elementId === elId && !c.state && scrollProps.has(c.property));
+        if (tracked.length > 0) {
+          for (const c of tracked) {
+            if (c.id) runInspectorAction(removeChange(c.id, operation));
+          }
+        } else {
+          runInspectorAction(applyStyle('animationTimeline', 'auto', undefined, operation));
+          runInspectorAction(applyStyle('animationRange', 'normal', undefined, operation));
+          runInspectorAction(applyStyle('animationName', 'none', undefined, operation));
+        }
       } else {
         const state = MOTION_TRIGGER_STATE[trig];
         if (motionForcedTrigger === trig) { motionForcedTrigger = null; runInspectorAction(send({ type: 'SP_FORCE_STATE', elementId: elId, state: '', on: false }, operation)); }
         for (const c of styleChanges.filter(c => c.elementId === elId && c.state === state)) {
           runInspectorAction(applyStyle('__motion_' + trig + '__' + c.property, '', undefined, operation));
         }
+        const otherStateChanges = styleChanges.filter(c => c.elementId === elId && !!c.state && c.state !== state);
+        if (otherStateChanges.length === 0) {
+          const seedProps = new Set(['transitionProperty', 'transitionDuration', 'transitionTimingFunction', 'transitionDelay', 'transitionBehavior']);
+          for (const sc of styleChanges.filter(c => c.elementId === elId && !c.state && seedProps.has(c.property))) {
+            if (sc.id) runInspectorAction(removeChange(sc.id, operation));
+          }
+        }
       }
+      return;
+    }
+    const motionDurBtn = target.closest<HTMLElement>('[data-dm-motion-duration]');
+    if (motionDurBtn) {
+      e.stopPropagation();
+      const dur = motionDurBtn.dataset.dmMotionDuration!;
+      runInspectorAction(applyStyle('transitionDuration', dur, undefined, operation));
       return;
     }
     // Preview. Hover/press/focus force the `.dm-force-*` class so the real
@@ -12901,24 +13808,44 @@ function setupDelegation() {
     if (effectActionBtn) {
       e.stopPropagation();
       const action = effectActionBtn.dataset.dmEffectAction!;
+      const elId = info?.id || '';
+      const clearOrResetProps = (props: Array<[string, string]>) => {
+        const propNames = new Set(props.map(([p]) => p));
+        const tracked = styleChanges.filter(c => c.elementId === elId && !c.state && propNames.has(c.property));
+        if (tracked.length > 0) {
+          for (const c of tracked) {
+            if (c.id) runInspectorAction(removeChange(c.id, operation));
+          }
+        } else {
+          for (const [p, defVal] of props) {
+            runInspectorAction(applyStyle(p, defVal, undefined, operation));
+          }
+        }
+      };
       if (action === 'clear-motion-path') {
-        runInspectorAction(applyStyle('offsetPath', 'none', undefined, operation));
-        runInspectorAction(applyStyle('offsetDistance', '0%', undefined, operation));
-        runInspectorAction(applyStyle('offsetRotate', 'auto', undefined, operation));
-        runInspectorAction(applyStyle('offsetAnchor', 'auto', undefined, operation));
-        runInspectorAction(applyStyle('offsetPosition', 'auto', undefined, operation));
+        clearOrResetProps([
+          ['offsetPath', 'none'],
+          ['offsetDistance', '0%'],
+          ['offsetRotate', 'auto'],
+          ['offsetAnchor', 'auto'],
+          ['offsetPosition', 'auto'],
+        ]);
       } else if (action === 'clear-view-transition') {
-        runInspectorAction(applyStyle('viewTransitionName', 'none', undefined, operation));
-        runInspectorAction(applyStyle('viewTransitionClass', 'none', undefined, operation));
+        clearOrResetProps([
+          ['viewTransitionName', 'none'],
+          ['viewTransitionClass', 'none'],
+        ]);
       } else if (action === 'clear-scroll-driven') {
-        runInspectorAction(applyStyle('animationTimeline', 'auto', undefined, operation));
-        runInspectorAction(applyStyle('animationRange', 'normal', undefined, operation));
-        runInspectorAction(applyStyle('scrollTimelineName', 'none', undefined, operation));
-        runInspectorAction(applyStyle('scrollTimelineAxis', 'block', undefined, operation));
-        runInspectorAction(applyStyle('viewTimelineName', 'none', undefined, operation));
-        runInspectorAction(applyStyle('viewTimelineAxis', 'block', undefined, operation));
-        runInspectorAction(applyStyle('viewTimelineInset', 'auto', undefined, operation));
-        runInspectorAction(applyStyle('timelineScope', 'none', undefined, operation));
+        clearOrResetProps([
+          ['animationTimeline', 'auto'],
+          ['animationRange', 'normal'],
+          ['scrollTimelineName', 'none'],
+          ['scrollTimelineAxis', 'block'],
+          ['viewTimelineName', 'none'],
+          ['viewTimelineAxis', 'block'],
+          ['viewTimelineInset', 'auto'],
+          ['timelineScope', 'none'],
+        ]);
       } else if (action === 'preset-scroll-progress') {
         runInspectorAction(applyStyle('animationTimeline', 'scroll(root block)', undefined, operation));
         runInspectorAction(applyStyle('animationRange', 'entry 0% exit 100%', undefined, operation));
@@ -13029,19 +13956,20 @@ function setupDelegation() {
       return;
     }
 
-    // Detected tab — "Replace with…" dropdown. Selecting an option
-    // dispatches the consolidate message; on success we reset the
-    // dropdown to its placeholder so the UI doesn't lie about state.
+    // Detected tab — "Replace with…" dropdown. Keeps the chosen token
+    // selected on success (via `styleChanges`) so the user clearly sees
+    // the active mapping; resets cleanly on failure or Changes revert.
     const replaceSel = target.closest<HTMLSelectElement>('[data-dm-detected-replace]');
     if (replaceSel && replaceSel.value) {
+      const prevMappedVal = replaceSel.dataset.dmMappedVal || '';
       let payload: { scale: string; rawValue: string; cssVar: string } | null = null;
       try { payload = JSON.parse(replaceSel.value); } catch {}
-      // Reset the dropdown selection regardless of outcome.
-      replaceSel.value = '';
-      if (!payload) return;
+      if (!payload) { replaceSel.value = prevMappedVal; return; }
       runInspectorAction(send({ type: 'SP_CONSOLIDATE_DETECTED', scale: payload.scale, rawValue: payload.rawValue, cssVar: payload.cssVar }).then((r: any) => {
         if (!r?.ok) {
-          showCaptureToast('error', 'Nothing to consolidate.');
+          replaceSel.value = prevMappedVal;
+          showCaptureToast('error', 'No unlinked occurrences of ' + payload!.rawValue + ' found to replace.');
+          render();
           return;
         }
         if (r?.styleChanges) styleChanges = r.styleChanges;
@@ -13049,9 +13977,9 @@ function setupDelegation() {
         if (r?.redoCount != null) redoCount = r.redoCount;
         showCaptureToast('success',
           'Replaced ' + r.touched + ' occurrence' + (r.touched === 1 ? '' : 's') + ' of ' + payload!.rawValue + ' with var(' + payload!.cssVar + ').');
-        // Refresh the design system so updated value-counts roll in.
+        // Refresh the design system so updated value-counts and mapped badge roll in.
         designSystem = null;
-        return refreshDesignSystem();
+        return refreshDesignSystem(true);
       }));
       return;
     }
@@ -13084,20 +14012,26 @@ function setupDelegation() {
           return;
         }
         const incoming = Array.isArray(parsed.tokens) ? parsed.tokens : [];
-        const declared = new Set((designSystem?.tokens || []).map(t => t.cssVar));
+        const declaredByVar = new Map((designSystem?.tokens || []).map(t => [t.cssVar, t]));
         let applied = 0;
         let skipped = 0;
         for (const t of incoming) {
           if (!t || typeof t.cssVar !== 'string' || typeof t.value !== 'string') { skipped++; continue; }
-          if (!declared.has(t.cssVar)) { skipped++; continue; }
-          const scopeSelector = (designSystem?.tokens || []).find(d => d.cssVar === t.cssVar)?.scope.selector || ':root';
-          editedTokens.set(tokenEditKey(scopeSelector, t.cssVar), t.resolvedValue || t.value);
-          runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar: t.cssVar, value: t.resolvedValue || t.value, scopeSelector }));
+          const existingTok = declaredByVar.get(t.cssVar);
+          if (!existingTok) { skipped++; continue; }
+          const importedScope = typeof t.scope?.selector === 'string' && existingTok.scopes.includes(t.scope.selector)
+            ? t.scope.selector
+            : existingTok.scope.selector || ':root';
+          const nextVal = t.resolvedValue || t.value;
+          editedTokens.set(tokenEditKey(importedScope, t.cssVar), nextVal);
+          runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar: t.cssVar, value: nextVal, scopeSelector: importedScope }));
           applied++;
         }
         showCaptureToast(applied > 0 ? 'success' : 'error',
-          'Applied ' + applied + ' token' + (applied === 1 ? '' : 's') +
-          (skipped > 0 ? ' (' + skipped + ' skipped — not declared on this page)' : ''));
+          incoming.length === 0
+            ? 'No CSS variable entries in this export file (Detected scales and Saved styles are read-only on import).'
+            : 'Applied ' + applied + ' token' + (applied === 1 ? '' : 's') +
+              (skipped > 0 ? ' (' + skipped + ' skipped — not declared on this page)' : ''));
         designSystem = null;
         runInspectorAction(refreshDesignSystem());
       };
@@ -13822,13 +14756,13 @@ function setupDelegation() {
   root.addEventListener('focusout', (e) => {
     const inp = (e.target as HTMLElement).closest<HTMLInputElement>('[data-dm-tokens-trigger]');
     if (!inp || tokensDropdownProp !== inp.dataset.dmTokensTrigger) return;
-    // Wait briefly so a click on a token (which fires after blur) can
-    // apply the value before we tear the dropdown down.
+    // Wait briefly so a click on a token or search field registers before tearing down.
     setTimeout(() => {
       const active = document.activeElement as HTMLElement | null;
-      if (active && active.closest('[data-dm-tokens-dropdown]')) return; // moved into dropdown
+      if (active && (active.closest('[data-dm-token-popover]') || active.closest('[data-dm-token-badge]') || active.closest('[data-dm-token-bind]'))) return;
       if (tokensDropdownProp === inp.dataset.dmTokensTrigger) {
         tokensDropdownProp = null;
+        inlineTokenSearch = '';
         render();
       }
     }, 200);
@@ -13995,11 +14929,43 @@ function setupDelegation() {
       return;
     }
 
+    // Inline token switcher search — filter without losing cursor focus.
+    const inlineTokenSearchInp = target.closest<HTMLInputElement>('[data-dm-inline-token-search]');
+    if (inlineTokenSearchInp) {
+      const pos = inlineTokenSearchInp.selectionStart;
+      inlineTokenSearch = inlineTokenSearchInp.value;
+      render();
+      setTimeout(() => {
+        const inp = root.querySelector<HTMLInputElement>('[data-dm-inline-token-search]');
+        if (inp) {
+          if (document.activeElement !== inp) inp.focus();
+          if (pos != null) inp.setSelectionRange(pos, pos);
+        }
+      }, 0);
+      return;
+    }
+
     // Tokens panel — live filter the grouped list as the user types.
     const tokenSearchInput = target.closest<HTMLInputElement>('[data-dm-token-search]');
     if (tokenSearchInput) {
       tokenSearch = tokenSearchInput.value;
       render();
+      return;
+    }
+
+    // Tokens panel — filter alias candidates inside the re-link popover.
+    const aliasSearchInp = target.closest<HTMLInputElement>('[data-dm-token-alias-search]');
+    if (aliasSearchInp) {
+      tokenAliasSearch = aliasSearchInp.value;
+      const cursorPos = aliasSearchInp.selectionStart;
+      render();
+      setTimeout(() => {
+        const inp = root.querySelector<HTMLInputElement>('[data-dm-token-alias-search]');
+        if (inp) {
+          inp.focus();
+          if (cursorPos != null) inp.setSelectionRange(cursorPos, cursorPos);
+        }
+      }, 0);
       return;
     }
 
@@ -14010,9 +14976,12 @@ function setupDelegation() {
     if (tokenEditInput) {
       const cssVar = tokenEditInput.dataset.dmTokenEdit!;
       const scopeSelector = tokenEditInput.dataset.dmTokenScope || ':root';
-      const newValue = tokenEditInput.value;
-      editedTokens.set(tokenEditKey(scopeSelector, cssVar), newValue);
-      runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar, value: newValue, scopeSelector }).then((r: any) => {
+      const rawTyped = tokenEditInput.value;
+      const tok = designSystem?.tokens.find(t => t.cssVar === cssVar);
+      const originalDeclared = tok?.variants.find(v => v.scope.selector === scopeSelector)?.value ?? tok?.value ?? '';
+      const commitVal = tok?.group === 'colour' ? formatEditedColorForToken(rawTyped, originalDeclared) : rawTyped;
+      editedTokens.set(tokenEditKey(scopeSelector, cssVar), commitVal);
+      runInspectorAction(send({ type: 'SP_SET_ROOT_VAR', cssVar, value: commitVal, scopeSelector }).then((r: any) => {
         if (r?.tokenChanges) tokenChanges = r.tokenChanges;
         if (r?.undoCount != null) undoCount = r.undoCount;
         if (r?.redoCount != null) redoCount = r.redoCount;
@@ -14268,7 +15237,7 @@ function setupDelegation() {
     // Escape cancels. (Ctrl/Cmd+Enter still submits — it has no Shift.)
     if (target.matches('[data-dm-comment-input]')) {
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); runInspectorAction(submitComment()); }
-      else if (e.key === 'Escape') cancelComment();
+      else if (e.key === 'Escape') { e.preventDefault(); cancelComment(); }
       return;
     }
 
@@ -14876,18 +15845,33 @@ document.addEventListener('keydown', (e) => {
     render();
     return;
   }
-  const tag = (e.target as HTMLElement)?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (e.key === 'Escape' && (tokensDropdownProp || tokenPickerProp || tokenBadgeMenuProp)) {
+    e.preventDefault();
+    tokensDropdownProp = null;
+    tokenPickerProp = null;
+    tokenBadgeMenuProp = null;
+    inlineTokenSearch = '';
+    render();
+    return;
+  }
+  if (e.key === 'Escape' && (commentMode || awaitingRegionDraw || regionCommentPending)) {
+    e.preventDefault();
+    cancelComment();
+    return;
+  }
+  if (shouldSuppressShortcut(e)) return;
 
-  // Undo/Redo
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); runInspectorAction(undoAction()); }
-  if ((e.ctrlKey || e.metaKey) && ((e.key.toLowerCase() === 'z' && e.shiftKey) || e.key.toLowerCase() === 'y')) { e.preventDefault(); runInspectorAction(redoAction()); }
+  // Redo fallback for Ctrl/Cmd+Y (standard Ctrl/Cmd+Shift+Z and Undo use registerShortcut below).
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'y') {
+    e.preventDefault();
+    void runInspectorAction(redoAction());
+    return;
+  }
 
   // Escape to deselect. Also tell the PAGE to clear its selection + resize
   // dots and drop back to hover — the page never receives this keydown when
   // the panel has focus, so without the message the orange select box lingers.
   if (e.key === 'Escape') {
-    if (commentMode) { cancelComment(); return; }
     if (info) { info = null; hoverInfo = null; runInspectorAction(send({ type: 'SP_DESELECT' })); render(); return; }
   }
 
@@ -14926,11 +15910,59 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ── Init ── */
-for (const action of ['toggle-inspect', 'add-annotation', 'region-comment', 'freeze-animations', 'tab-layers', 'tab-design', 'tab-changes']) {
-  registerShortcut(action, () => {
-    if (action === 'toggle-inspect' && commentMode) return;
-    void runInspectorAction(send({ type: 'SP_TRIGGER_SHORTCUT', action }));
-  });
+registerShortcut('tab-layers', () => { switchTab('layers'); });
+registerShortcut('tab-design', () => { switchTab('design'); });
+registerShortcut('tab-changes', () => { switchTab('changes'); });
+registerShortcut('toggle-inspect', () => {
+  if (commentMode) return;
+  void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: !inspecting }).then(res => {
+    if (typeof res?.inspecting === 'boolean') { inspecting = res.inspecting; render(); }
+  }));
+});
+registerShortcut('add-annotation', () => {
+  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  startComment();
+  setTimeout(() => {
+    const ta = root.querySelector<HTMLTextAreaElement>('[data-dm-comment-input]');
+    if (ta) ta.focus();
+  }, 30);
+});
+registerShortcut('region-comment', () => { startRegionComment(); });
+registerShortcut('freeze-animations', () => {
+  void runInspectorAction(send({ type: 'SP_TOGGLE_FREEZE' }).then(res => {
+    if (typeof res?.frozen === 'boolean') animationsFrozen = res.frozen;
+    render();
+  }));
+});
+registerShortcut('undo', () => { void runInspectorAction(undoAction()); });
+registerShortcut('redo', () => { void runInspectorAction(redoAction()); });
+registerShortcut('delete-element', () => {
+  if (commentMode || awaitingRegionDraw) return;
+  const hasSingle = !!info && classifyTag((info.tagName || '').toLowerCase()) !== 'page';
+  if (!hasSingle && multiSelectIds.length === 0) return;
+  void runInspectorAction(domAction('delete'));
+});
+registerShortcut('duplicate-element', () => {
+  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  void runInspectorAction(domAction('duplicate'));
+});
+registerShortcut('toggle-visibility', () => {
+  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  void runInspectorAction(toggleLayerVisibility(info.id).then(() => refreshChanges()));
+});
+registerShortcut('select-parent', () => {
+  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  void runInspectorAction(selectParent());
+});
+registerShortcut('select-child', () => {
+  if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
+  void runInspectorAction(selectChild());
+});
+registerShortcut('open-tokens', () => { toggleTokensDrawer(); });
+registerShortcut('toggle-original', () => { toggleOriginalPreview(); });
+registerShortcut('screenshot', () => { requestScreenshotDebounced(); });
+if (!IS_SAFARI) {
+  registerShortcut('toggle-design-mode', () => { closePanelFromShortcut(); });
 }
 // dm_changes_export: the CSS export shortcut. Reported once, with the clipboard
 // result (the copy is the handoff), whether it was pressed in the panel or on the page.

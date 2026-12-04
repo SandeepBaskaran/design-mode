@@ -223,7 +223,7 @@ describe('sizeFieldView', () => {
     assert.equal(view.mode, 'hug');
     assert.equal(view.displayValue, 'fit-content');
   });
-  it('keeps percent and var authored text out of the px box', () => {
+  it('keeps percent unit and resolves var/calc formulas to their calculated value while preserving authoredText', () => {
     const pct = sizeFieldView({
       dim: {
         authored: '50%',
@@ -248,10 +248,29 @@ describe('sizeFieldView', () => {
       },
       computed: '160px',
     });
-    assert.equal(v.mode, 'unknown');
-    assert.equal(v.displayValue, 'var(--box)');
-    assert.equal(v.editable, false);
+    assert.equal(v.mode, 'fixed');
+    assert.equal(v.displayValue, '160');
+    assert.equal(v.displayUnit, 'px');
+    assert.equal(v.editable, true);
     assert.equal(v.computedHint, '160px');
+    assert.equal(v.authoredText, 'var(--box)');
+    const c = sizeFieldView({
+      dim: {
+        authored: 'calc(var(--spacing) * 4)',
+        computed: '16px',
+        kind: 'calc',
+        mode: 'unknown',
+        known: true,
+        important: false,
+      },
+      computed: '16px',
+    });
+    assert.equal(c.mode, 'fixed');
+    assert.equal(c.displayValue, '16');
+    assert.equal(c.displayUnit, 'px');
+    assert.equal(c.editable, true);
+    assert.equal(c.computedHint, '16px');
+    assert.equal(c.authoredText, 'calc(var(--spacing) * 4)');
   });
 });
 

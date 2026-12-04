@@ -146,6 +146,10 @@ function classifyByPrefix(cssVar: string): TokenGroup | null {
   return null;
 }
 
+function isBareHslTriplet(value: string): boolean {
+  return /^-?[\d.]+\s+[\d.]+%\s+[\d.]+%(?:\s*\/\s*[\d.]+%?)?$/.test(value.trim());
+}
+
 function classifyByValue(value: string): TokenGroup {
   const v = value.trim().toLowerCase();
   if (!v) return 'other';
@@ -158,7 +162,8 @@ function classifyByValue(value: string): TokenGroup {
     v.startsWith('lab(') ||
     v.startsWith('lch(') ||
     v.startsWith('hwb(') ||
-    v.startsWith('color(')
+    v.startsWith('color(') ||
+    isBareHslTriplet(v)
   ) return 'colour';
   if (/(\d+px|0)\s+(\d+px|0)\s+/.test(v) && /(rgb|hsl|#|oklch|oklab)/.test(v)) return 'shadow';
   if (v.includes('inset') && (v.includes('rgb') || v.includes('#'))) return 'shadow';
@@ -284,16 +289,17 @@ function tokenUsageElements(tokens: PageToken[]): Map<string, Map<string, HTMLEl
         if (!scopeEl) continue;
         const raw = variant.resolvedValue || variant.value;
         const normalized = new Set([raw]);
+        const cssProbeVal = isBareHslTriplet(raw) ? `hsl(${raw})` : raw;
         const props = token.group === 'colour' ? ['color']
           : token.group === 'spacing' ? ['padding-top']
           : token.group === 'radius' ? ['border-top-left-radius']
           : token.group === 'shadow' ? ['box-shadow']
           : token.group === 'typography' ? ['font-size', 'font-weight', 'line-height', 'letter-spacing'] : [];
         for (const prop of props) {
-          if (!CSS.supports(prop, raw)) continue;
+          if (!CSS.supports(prop, cssProbeVal)) continue;
           probe.style.cssText = 'all:initial!important;position:fixed!important;visibility:hidden!important;pointer-events:none!important';
           probe.style.setProperty('font-size', getComputedStyle(scopeEl).fontSize, 'important');
-          probe.style.setProperty(prop, raw, 'important');
+          probe.style.setProperty(prop, cssProbeVal, 'important');
           normalized.add(getComputedStyle(probe).getPropertyValue(prop));
         }
         elements.forEach((el, i) => {
@@ -723,6 +729,39 @@ export function scanTokenIndex(): TokenIndex {
     return csCache.get(sel)!;
   };
 
+  const rootStyles = scopeStyles(':root');
+  // Resolve pure var() aliases inside an inactive theme scope using that
+  // scope's own declarations (falling back to active :root declarations),
+  // so `.dark` / `[data-theme="dark"]` alias rows show accurate previews.
+  const scopeDeclMap = new Map<string, Map<string, string>>();
+  for (const [cssVar, decls] of declsByVar) {
+    for (const d of decls) {
+      let m = scopeDeclMap.get(d.scopeSel);
+      if (!m) { m = new Map(); scopeDeclMap.set(d.scopeSel, m); }
+      m.set(cssVar, d.value);
+    }
+  }
+  const resolveInactiveAlias = (sel: string, rawVal: string): string => {
+    let cur = rawVal.trim();
+    const seen = new Set<string>();
+    for (let depth = 0; depth < 8; depth++) {
+      const m = cur.match(/^var\(\s*(--[\w-]+)(?:\s*,\s*([^)]+))?\s*\)$/);
+      if (!m) return cur === rawVal.trim() ? '' : cur;
+      const target = m[1];
+      if (seen.has(target)) return m[2]?.trim() || '';
+      seen.add(target);
+      const next =
+        scopeDeclMap.get(sel)?.get(target) ||
+        scopeDeclMap.get(':root')?.get(target) ||
+        rootStyles?.getPropertyValue(target).trim() ||
+        m[2]?.trim() ||
+        '';
+      if (!next) return '';
+      cur = next.trim();
+    }
+    return '';
+  };
+
   const tokens: PageToken[] = [];
   const byVar = new Map<string, PageToken>();
   const systemHits = new Map<DesignSystemId, number>();
@@ -738,7 +777,9 @@ export function scanTokenIndex(): TokenIndex {
     const variants: TokenVariant[] = [];
     for (const [sel, d] of byScope) {
       const scope = scopeBySel.get(sel)!;
-      const resolved = scope.active ? (scopeStyles(sel)?.getPropertyValue(cssVar).trim() || '') : '';
+      const resolved = scope.active
+        ? (scopeStyles(sel)?.getPropertyValue(cssVar).trim() || '')
+        : resolveInactiveAlias(sel, d.value);
       variants.push({ scope, value: d.value || resolved, resolvedValue: resolved, usageCount: 0 });
     }
     const primaryVariant = variants.find(v => v.scope.selector === primary)!;
