@@ -27,6 +27,7 @@ export const releases: Release[] = [
       "Updated shortcuts to conflict-free Alt+Shift chords plus Alt+1/2/3 tabs, Alt+Up/Down parent/child navigation, Alt+Shift+V duplicate, Alt+Shift+H hide/show, Alt+Shift+T Design System, and Alt+Shift+O Preview Original, with live keycap badges shown on hover.",
       "Simplified browser commands to one customizable Activate shortcut (Alt+D default on Chrome/Firefox; Option+Command+I on Safari) and fixed Esc region cancel, Delete/Backspace, and Ctrl/Cmd+Z / Shift+Z across page and panel.",
       "Added selective clear_changes(ids?) support in MCP so agents clear only addressed items, plus visual cards for local file permissions, sandboxed frames, and touch hover guidance.",
+      "Side-panel polish: computed pixel values on hover across sizing, spacing, and corner-radius inputs (with calc/var formulas resolved cleanly to 2 decimals), actual-asset clipboard copy and side-by-side download in Media, a compact single-row Icon readout, ellipsis containment in Design System, and a sticky Layers multi-select bar.",
     ],
   },
   {

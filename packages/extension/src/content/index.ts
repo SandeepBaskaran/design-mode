@@ -2477,13 +2477,33 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
       const el = getElementById(sid);
       if (!el) { sendResponse({ media: null }); break; }
       const tag = el.tagName.toLowerCase();
+      const rasterToPngDataUrl = (source: HTMLImageElement | HTMLVideoElement | HTMLCanvasElement, w: number, h: number): string | undefined => {
+        if (!w || !h) return undefined;
+        try {
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const ctx = c.getContext('2d');
+          if (!ctx) return undefined;
+          ctx.drawImage(source, 0, 0, w, h);
+          return c.toDataURL('image/png');
+        } catch {
+          return undefined;
+        }
+      };
       let media: any = null;
       if (tag === 'img') {
         const img = el as HTMLImageElement;
-        media = { kind: 'image', src: img.src, alt: img.alt, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight, filename: (img.src.split('/').pop() || 'image').split('?')[0] };
+        const w = img.naturalWidth || Math.round(img.width) || 0;
+        const h = img.naturalHeight || Math.round(img.height) || 0;
+        const clipboardDataUrl = rasterToPngDataUrl(img, w, h);
+        media = { kind: 'image', src: img.src, alt: img.alt, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight, filename: (img.src.split('/').pop() || 'image').split('?')[0], ...(clipboardDataUrl ? { clipboardDataUrl } : {}) };
       } else if (tag === 'video') {
         const v = el as HTMLVideoElement;
-        media = { kind: 'video', src: v.currentSrc || v.src, poster: v.poster, filename: ((v.currentSrc || v.src).split('/').pop() || 'video').split('?')[0] };
+        const w = v.videoWidth || Math.round(v.clientWidth) || 0;
+        const h = v.videoHeight || Math.round(v.clientHeight) || 0;
+        const clipboardDataUrl = rasterToPngDataUrl(v, w, h);
+        media = { kind: 'video', src: v.currentSrc || v.src, poster: v.poster, ...(w && h ? { naturalWidth: w, naturalHeight: h } : {}), filename: ((v.currentSrc || v.src).split('/').pop() || 'video').split('?')[0], ...(clipboardDataUrl ? { clipboardDataUrl } : {}) };
       } else if (tag === 'audio') {
         const a = el as HTMLAudioElement;
         media = { kind: 'audio', src: a.currentSrc || a.src, filename: ((a.currentSrc || a.src).split('/').pop() || 'audio').split('?')[0] };
@@ -2500,13 +2520,15 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
         const c = el as HTMLCanvasElement;
         try {
           const dataUrl = c.toDataURL('image/png');
-          media = { kind: 'image', src: dataUrl, naturalWidth: c.width, naturalHeight: c.height, filename: 'canvas.png' };
+          media = { kind: 'image', src: dataUrl, clipboardDataUrl: dataUrl, naturalWidth: c.width, naturalHeight: c.height, filename: 'canvas.png' };
         } catch { media = null; }
       } else if (tag === 'source' || tag === 'picture') {
         const inner = el.querySelector('img, video, source');
         if (inner) {
           const src = (inner as any).src || (inner as any).srcset?.split(',')[0]?.trim().split(' ')[0] || '';
-          if (src) media = { kind: 'image', src, filename: (src.split('/').pop() || 'image').split('?')[0] };
+          const innerImg = inner.tagName.toLowerCase() === 'img' ? (inner as HTMLImageElement) : null;
+          const clipboardDataUrl = innerImg ? rasterToPngDataUrl(innerImg, innerImg.naturalWidth || innerImg.width || 0, innerImg.naturalHeight || innerImg.height || 0) : undefined;
+          if (src) media = { kind: 'image', src, filename: (src.split('/').pop() || 'image').split('?')[0], ...(clipboardDataUrl ? { clipboardDataUrl } : {}) };
         }
       } else {
         // Check for background-image
@@ -2522,7 +2544,8 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
           const url = URL.createObjectURL(blob);
           media = { kind: 'svg', src: url, markup: svgMarkup, filename: 'icon.svg', isObjectUrl: true, bytes: blob.size };
         } else if (innerImg && !media) {
-          media = { kind: 'image', src: innerImg.src, alt: innerImg.alt, filename: (innerImg.src.split('/').pop() || 'image').split('?')[0] };
+          const clipboardDataUrl = rasterToPngDataUrl(innerImg, innerImg.naturalWidth || innerImg.width || 0, innerImg.naturalHeight || innerImg.height || 0);
+          media = { kind: 'image', src: innerImg.src, alt: innerImg.alt, filename: (innerImg.src.split('/').pop() || 'image').split('?')[0], ...(clipboardDataUrl ? { clipboardDataUrl } : {}) };
         }
       }
       // Resolve transferred bytes if we don't already have it. Prefer

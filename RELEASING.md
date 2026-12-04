@@ -91,6 +91,17 @@ load `packages/extension/dist`. Delete the clone when you are done.
 7. `git status` clean — no stray dist files, no `.DS_Store`, no
    secrets.
 
+## Release evidence & reporting contract
+
+When preparing or reporting a release candidate, report a structured table:
+
+`Gate | Status | Evidence | Next action`
+
+- **Evidence required per gate:** git revision, artefact hash (where relevant), commands/environment run, outcome, limitations, and decision.
+- **Honest status:** failed mandatory checks remain open (`FAIL`); unavailable native browser checks are marked `BLOCKED` (never simulated).
+- **Analytics & privacy boundaries:** completed actions emit one outcome event; blocked/failed events use privacy-safe allowlisted `reason`/`error_code` enums; unknown errors use only the fixed diagnostic description (`Unexpected operation failure`), never raw runtime text. Disclosures (`PRIVACY.md`), manifest declarations, tests, and shipped artefacts must agree.
+- **Explicit approval gates:** planning is pre-approved; each merge, commit, version bump, build, push, tag, publication, store upload, or deploy requires its own explicit approval. Never force-push, overwrite tags, or perform cleanup on implied authority.
+
 ## Tagging + release zip
 
 - Tag name: **always** `vMAJOR.MINOR.PATCH` (lowercase `v`, no
@@ -349,11 +360,9 @@ does not retag, and publishes the tag's commit. The GitHub Release
 annotated tag name in that field. A push to `main` in
 that situation only writes `v<version> exists without a release; run
 Release manually to finish it`. A tag that already has a GitHub
-Release is left alone. `v3.2.2` points at `6b27e56` and has no GitHub
-Release. After this workflow is on `main`, finish it with that button
-while root `package.json` is still `3.2.2`. A `v*` tag you push
+Release is left alone. A `v*` tag you push
 yourself also starts Release, and only for a tag name that does not
-exist yet. Do not move or delete `v3.2.2`; the ruleset blocks it.
+exist yet. Do not move or delete an existing release tag; the ruleset blocks it.
 
 ```sh
 git checkout main

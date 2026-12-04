@@ -88,8 +88,8 @@ export const STEPS: Step[] = [
     id: "multi-select",
     title: "Multi-select & distribute",
     body: [
-      "Hold Shift (or Cmd/Ctrl) and click to select multiple elements at once—Design-tab edits apply to the whole selection, and Position unlocks Figma-style horizontal/vertical Distribute buttons.",
-      "You can also toggle multi-select in Layers or tick 'Select matching layers' in the indicator chip to grab every element with the same tag and class.",
+      "Hold Shift (or Cmd/Ctrl) and click on the page or in Layers to select multiple elements at once—Design-tab edits apply to the whole selection, and Position unlocks Figma-style horizontal/vertical Distribute buttons.",
+      "You can also tick 'Select matching layers' in the indicator chip to grab every element with the same tag and class.",
     ],
     tryIt:
       "Select the first card below, Shift-click the other two, and change their fill colour together. Try Distribute in Position, then test 'Select matching layers'.",
@@ -121,7 +121,7 @@ export const STEPS: Step[] = [
     id: "layers",
     title: "Layers panel",
     body: [
-      "Browse and search the page's DOM tree by tag, class, id, or smart name. Drag rows to reorder elements, toggle visibility with the eye icon (or Alt+Shift+H), or enable multi-select. Alt+1 jumps straight to Layers.",
+      "Browse and search the page's DOM tree by tag, class, id, or smart name. Drag rows to reorder elements, toggle visibility with the eye icon (or Alt+Shift+H), or Cmd/Ctrl-click and Shift-click rows to multi-select with a sticky bulk-action bar. Alt+1 jumps straight to Layers.",
     ],
     tryIt:
       "Open the Layers tab, search for 'card' or 'demo', and drag-reorder one of the list items below.",
@@ -138,10 +138,10 @@ export const STEPS: Step[] = [
     id: "design-indicator",
     title: "Indicator + Icon + Media",
     body: [
-      "The top indicator chip shows 'Selected', 'Hovering', or 'Page', with a CSS button for computed styles. Selecting a known SVG icon (Lucide, FontAwesome) surfaces an Icon section; images, video, and SVGs surface a Media preview with a Download button.",
+      "The top indicator chip shows 'Selected', 'Hovering', or 'Page', with a CSS button for computed styles. Selecting a known SVG icon (Lucide, FontAwesome) surfaces a compact Icon row (`library · name`); images, video, and SVGs surface a Media preview with side-by-side Copy and Download actions.",
     ],
     tryIt:
-      "Select the heart icon and photo below to see the Icon and Media sections above Position. Click Download on the photo.",
+      "Select the heart icon and photo below to see the Icon and Media sections above Position. Try Copy or Download on the photo.",
     targetId: "design-indicator",
     parentId: "design",
   },

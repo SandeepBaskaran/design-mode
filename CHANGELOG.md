@@ -21,8 +21,10 @@ versions use [SemVer](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Simplified browser-level extension commands to a single `_execute_action` shortcut (`Alt+D` default on Chrome/Firefox; `Option+Command+I` on Safari Web Inspector) with accurate per-browser shortcut parity.
-- Replaced multi-paragraph local-file access, sandboxed iframe, touch hover guide, and empty Changes notices with compact visual cards.
+- Replaced multi-paragraph local-file access, sandboxed iframe, and touch hover guide notices with compact visual cards, and formatted the empty Changes notice into two balanced 2-line paragraphs.
 - Updated Changes panel filter labels, section reset indicators, and sentence-cased `Copy as prompt` / `Send to agent` actions.
+- Hovering `W`, `H`, `Min W`, `Min H`, `Max W`, `Max H`, `Col gap`, `Row gap`, `Corner radius`, `Margin`, `Padding`, `Line height`, `Letter spacing`, and Position offset fields now surfaces computed pixel values on hover instead of a permanent second line, and resolves `calc(...)` / `var(...)` formulas to their calculated values with 2-decimal precision.
+- Compacted the `Icon` section into a single `library · name` row, placed `Copy` (copying the actual asset data to the clipboard) and `Download` side by side across all `Media` types, and added a sticky bulk-action bar with contextual `Show`/`Hide` and `Clear selection` in `Layers`.
 
 ### Fixed
 
@@ -30,6 +32,7 @@ versions use [SemVer](https://semver.org/spec/v2.0.0.html).
 - Fixed `Delete` / Mac `Backspace`, `Cmd/Ctrl+Z`, and `Cmd/Ctrl+Shift+Z` / `Ctrl+Y` handling across the page and panel controls including sliders, checkboxes, and selects.
 - Fixed Inspect lockups on `dm-` IDs, SVG/exotic DOM nodes, post-drag click suppression, and clean SPA routes.
 - Fixed Solid Fill (`__fill_color__`) and Stroke (`__stroke_color__`) inline token dropdown binding and visibility.
+- Fixed the `Motion` section count badge remaining visible after clearing all motion triggers/properties, and contained long token names and aliases with ellipsis truncation across the Design System panel.
 - Fixed the website footer "Connect your agent" link to route to `/mcp`.
 
 ### Internal

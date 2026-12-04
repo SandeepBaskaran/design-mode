@@ -52,9 +52,17 @@ test('Shift range takes priority over standalone toggle', async () => {
   assert.deepEqual(Array.from(state.multiSelectIds), ['a', 'b', 'c']);
 });
 
-test('multi-select bar renders Clear selection, contextual Show/Hide, and routes clear through page synchronization', () => {
+test('multi-select bar renders sticky top positioning, Clear selection, contextual Show/Hide, and routes clear through page synchronization', () => {
   assert.doesNotMatch(source, /data-dm-action="toggle-layer-multi-select"/);
+  assert.match(source, /position:sticky;top:0;left:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;/);
   assert.match(source, /data-dm-bulk-action="clear-selection"[^>]*>[^<]*Clear selection<\/button>/);
   assert.match(source, /case 'clear-multi-select': \{\s+layerMultiSelectMode = false;\s+runInspectorAction\(pushMultiSelectIds\(\[\], operation\)/);
   assert.match(source, /action === 'clear-selection'\) \{ layerMultiSelectMode = false;[^\n]+pushMultiSelectIds\(\[\], operation\)/);
+});
+
+test('Changes empty state renders two distinct 2-line paragraphs and Media copy writes actual asset blobs rather than URL strings', () => {
+  assert.match(source, /<p style="font-size:11px;margin:8px auto 0;padding:0 8px;color:var\(--dm-text-dim\);max-width:296px;line-height:1\.5;">Edits you make on the page show up here, ready to copy as a prompt or send straight to your agent\.<\/p>/);
+  assert.match(source, /<p style="font-size:11px;margin:8px auto 0;padding:0 16px;color:var\(--dm-text-dim\);max-width:236px;line-height:1\.5;">Picking up where you left off\? Import a previously exported JSON\.<\/p>/);
+  assert.doesNotMatch(source, /navigator\.clipboard\.writeText\(m\.src\)/);
+  assert.match(source, /async function mediaAssetToPngBlob\(/);
 });

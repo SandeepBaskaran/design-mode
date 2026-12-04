@@ -342,7 +342,7 @@ let feedbackSentUntil = 0;
 // (same source the Copy Prompt reads) so they appear in the Changes tab.
 let tokenChanges: Array<{ cssVar: string; scopeSelector: string; original: string; current: string; system?: string }> = [];
 let batchAppliedChanges: Set<string> = new Set();
-let mediaInfo: { kind: string; src: string; alt?: string; naturalWidth?: number; naturalHeight?: number; filename?: string; markup?: string; isObjectUrl?: boolean; poster?: string; bytes?: number } | null = null;
+let mediaInfo: { kind: string; src: string; clipboardDataUrl?: string; alt?: string; naturalWidth?: number; naturalHeight?: number; filename?: string; markup?: string; isObjectUrl?: boolean; poster?: string; bytes?: number } | null = null;
 let lastMediaElementId: string | null = null;
 let activeColorPickerProp: string | null = null;
 // Which open picker has its "Custom colour" (HSV) sub-view expanded. The
@@ -2262,40 +2262,122 @@ async function downloadMedia(operation = beginInspectorOperation()) {
   trackFeature({ feature: 'media', action: 'download', media: m.kind, outcome: ok ? 'download_initiated' : 'download_failed', ...(ok ? {} : { reason: 'rejected', error_code: 'download_blocked' }) });
   if (ok) flashActionButton('download-media', icon('check', 11) + ' Downloaded');
 }
+async function mediaAssetToPngBlob(src: string, naturalWidth?: number, naturalHeight?: number, markup?: string): Promise<Blob | null> {
+  if (typeof document === 'undefined') return null;
+  if (markup) {
+    const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
+    return mediaAssetToPngBlob(svgUrl, naturalWidth, naturalHeight);
+  }
+  if (!src) return null;
+  if (src.startsWith('data:image/png')) {
+    try {
+      const r = await fetch(src);
+      return await r.blob();
+    } catch {
+      return null;
+    }
+  }
+  try {
+    const resp = await fetch(src);
+    const blob = await resp.blob();
+    if (blob.type === 'image/png') return blob;
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bmp = await createImageBitmap(blob);
+        const w = bmp.width || naturalWidth || 128;
+        const h = bmp.height || naturalHeight || 128;
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(bmp, 0, 0, w, h);
+          bmp.close?.();
+          const pngBlob = await new Promise<Blob | null>(res => c.toBlob(res, 'image/png'));
+          if (pngBlob) return pngBlob;
+        } else {
+          bmp.close?.();
+        }
+      } catch {}
+    }
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      img.decoding = 'async';
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Image load failed'));
+        img.src = objUrl;
+      });
+      const w = img.naturalWidth || naturalWidth || 128;
+      const h = img.naturalHeight || naturalHeight || 128;
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0, w, h);
+      return await new Promise<Blob | null>(res => c.toBlob(res, 'image/png'));
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  } catch {
+    return null;
+  }
+}
+
 async function copySvgMarkup(operation = beginInspectorOperation()) {
   operation.assertCurrent();
   if (!mediaInfo) return;
   const m = mediaInfo;
   let ok = false;
   try {
+    const canWriteItems = typeof ClipboardItem !== 'undefined' && typeof navigator !== 'undefined' && typeof navigator.clipboard?.write === 'function';
     if (m.kind === 'svg' && m.markup) {
-      await operation.wait(navigator.clipboard.writeText(m.markup));
-      ok = true;
-    } else if ((m.kind === 'image' || m.kind === 'background') && m.src && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-      try {
-        const resp = await operation.wait(fetch(m.src));
-        const blob = await operation.wait(resp.blob());
-        if (blob.type === 'image/png') {
-          await operation.wait(navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]));
+      if (canWriteItems) {
+        try {
+          const pngBlob = await operation.wait(mediaAssetToPngBlob('', m.naturalWidth, m.naturalHeight, m.markup));
+          const textBlob = new Blob([m.markup], { type: 'text/plain' });
+          const itemData: Record<string, Blob> = { 'text/plain': textBlob };
+          if (pngBlob) itemData['image/png'] = pngBlob;
+          await operation.wait(navigator.clipboard.write([new ClipboardItem(itemData)]));
           ok = true;
-        } else {
-          await operation.wait(navigator.clipboard.writeText(m.src));
+        } catch {
+          operation.assertCurrent();
+          await operation.wait(navigator.clipboard.writeText(m.markup));
           ok = true;
         }
-      } catch {
-        operation.assertCurrent();
-        await operation.wait(navigator.clipboard.writeText(m.src));
+      } else {
+        await operation.wait(navigator.clipboard.writeText(m.markup));
         ok = true;
       }
-    } else if (m.src) {
-      await operation.wait(navigator.clipboard.writeText(m.src));
-      ok = true;
+    } else if (canWriteItems) {
+      let pngBlob = await operation.wait(mediaAssetToPngBlob(
+        m.clipboardDataUrl || m.src || m.poster || '',
+        m.naturalWidth,
+        m.naturalHeight,
+      ));
+      if (!pngBlob) {
+        try {
+          const shot = await operation.wait(send({ type: 'SP_SCREENSHOT', target: 'element' }, operation));
+          if (shot?.dataUrl) {
+            pngBlob = await operation.wait(mediaAssetToPngBlob(shot.dataUrl, m.naturalWidth, m.naturalHeight));
+          }
+        } catch {
+          operation.assertCurrent();
+        }
+      }
+      if (pngBlob) {
+        await operation.wait(navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]));
+        ok = true;
+      }
     }
   } catch {
     operation.assertCurrent();
   }
   trackFeature({ feature: 'media', action: 'copy', media: m.kind, outcome: ok ? 'clipboard_completed' : 'clipboard_failed', ...(ok ? {} : { reason: 'rejected', error_code: 'clipboard_denied' }) });
   if (ok) flashActionButton('copy-svg-markup', icon('check', 11) + ' Copied');
+  else showCaptureToast('error', 'Could not copy media asset to clipboard.');
 }
 function showCaptureToast(kind: 'success' | 'error', text: string) {
   captureToast = { kind, text };
@@ -3238,22 +3320,41 @@ function inp(label: string, prop: string, value: string, unit = 'px', badgeProp?
   const bp = badgeProp ?? prop;
   const badge = renderTokenBadge(bp);
   const overlays = renderTokenOverlays(bp);
-  const parsed = parseNumeric(value);
+  const authoredOverride = info?.id ? lastStyleChangeFor(info.id, prop) : null;
+  const rawInputVal = (authoredOverride || value || '').trim();
+  const isFormulaExpr = /^(?:calc|min|max|clamp|var)\s*\(/i.test(rawInputVal);
   const computedRaw = (info?.computedStyles?.[prop] || '').trim();
   const computedParsed = parseNumeric(computedRaw);
   const computedFormatted = computedParsed ? fmtNum(computedParsed.num) + (computedParsed.unit || 'px') : computedRaw;
+  let extraBoxComputed = '';
+  if (/^(minWidth|maxWidth|width)$/i.test(prop) && info?.rect?.width != null) {
+    extraBoxComputed = fmtNum(info.rect.width) + 'px';
+  } else if (/^(minHeight|maxHeight|height)$/i.test(prop) && info?.rect?.height != null) {
+    extraBoxComputed = fmtNum(info.rect.height) + 'px';
+  } else if (prop === 'flexBasis' && info?.rect) {
+    const dir = (info?.computedStyles?.flexDirection || 'row').toLowerCase();
+    const dim = dir.startsWith('column') ? info.rect.height : info.rect.width;
+    if (dim != null) extraBoxComputed = fmtNum(dim) + 'px';
+  }
+  const parsed = isFormulaExpr && computedParsed ? computedParsed : parseNumeric(rawInputVal);
   if (!parsed) {
-    // Non-numeric (e.g. `auto`, `inherit`, `var(...)`, `calc(...)`) — render raw, no unit chip.
-    const hoverTip = computedFormatted && computedFormatted !== value.trim()
-      ? 'Computed: ' + computedFormatted
-      : (value && value.length > 10 ? value : '');
+    // Non-numeric (e.g. `auto`, `none`, `normal`, `inherit`) — render raw, no unit chip.
+    let hoverTip = '';
+    if (computedFormatted && computedFormatted !== rawInputVal) {
+      hoverTip = 'Computed: ' + computedFormatted + (extraBoxComputed && extraBoxComputed !== computedFormatted ? ' (size: ' + extraBoxComputed + ')' : '');
+    } else if ((rawInputVal === 'auto' || rawInputVal === 'none' || rawInputVal === 'normal') && (computedFormatted || extraBoxComputed)) {
+      const primary = extraBoxComputed || computedFormatted;
+      hoverTip = 'Computed: ' + primary + (computedFormatted && computedFormatted !== primary ? ' (' + computedFormatted + ')' : '');
+    } else if (rawInputVal && rawInputVal.length > 10) {
+      hoverTip = rawInputVal;
+    }
     const tipAttrs = hoverTip
       ? ' data-dm-tip="' + escapeAttr(hoverTip) + '" title="' + escapeAttr(hoverTip) + '"'
       : '';
     return '<div class="dm-field">' +
       (label ? '<label class="dm-field-label">' + label + '</label>' : '') +
       '<div class="dm-input-shell"' + tipAttrs + '>' +
-      '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '"' + (prop === 'zIndex' ? ' data-dm-numeric="1" data-dm-unit="" inputmode="decimal"' : '') + ' value="' + escapeAttr(value) + '"' + (hoverTip ? ' title="' + escapeAttr(hoverTip) + '"' : '') + '/>' +
+      '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '"' + (prop === 'zIndex' ? ' data-dm-numeric="1" data-dm-unit="" inputmode="decimal"' : '') + ' value="' + escapeAttr(rawInputVal) + '"' + tipAttrs + '/>' +
       badge +
       '</div>' + overlays + '</div>';
   }
@@ -3266,18 +3367,18 @@ function inp(label: string, prop: string, value: string, unit = 'px', badgeProp?
     : fmtNum(parsed.num);
   const displayUnit = usePxConversion ? 'rem' : sourceUnit;
   const writeUnit = displayUnit;
-  const hoverTip = computedFormatted && (usePxConversion || (computedFormatted !== (displayVal + displayUnit)))
-    ? 'Computed: ' + computedFormatted
-    : '';
+  const hoverTip = computedFormatted
+    ? 'Computed: ' + computedFormatted + (isFormulaExpr ? ' (' + rawInputVal + ')' : '')
+    : (isFormulaExpr ? rawInputVal : '');
   const tipAttrs = hoverTip
     ? ' data-dm-tip="' + escapeAttr(hoverTip) + '" title="' + escapeAttr(hoverTip) + '"'
     : '';
   return '<div class="dm-field">' +
     (label ? '<label class="dm-field-label">' + label + '</label>' : '') +
     '<div class="dm-input-shell"' + tipAttrs + '>' +
-    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(writeUnit) + '" inputmode="decimal" value="' + escapeAttr(displayVal) + '"' + (hoverTip ? ' title="' + escapeAttr(hoverTip) + '"' : '') + '/>' +
+    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(writeUnit) + '" inputmode="decimal" value="' + escapeAttr(displayVal) + '"' + tipAttrs + '/>' +
     badge +
-    '<span class="dm-input-unit">' + displayUnit + '</span>' +
+    '<span class="dm-input-unit"' + tipAttrs + '>' + displayUnit + '</span>' +
     '</div>' + overlays + '</div>';
 }
 
@@ -3565,13 +3666,25 @@ function inpKw(label: string, prop: string, value: string, unit: string, keyword
   const displayVal = isKeyword ? '' : (isLineHeight ? value : (parsed ? String(parsed.num) : value));
   const displayUnit = isLineHeight ? '' : (parsed ? (parsed.unit || unit) : (isKeyword ? unit : ''));
   const placeholder = isKeyword ? '0' : '';
+  const computedRaw = (info?.computedStyles?.[prop] || '').trim();
+  const computedParsed = parseNumeric(computedRaw);
+  let computedFormatted = computedParsed ? fmtNum(computedParsed.num) + (computedParsed.unit || 'px') : computedRaw;
+  if (isLineHeight && (!computedFormatted || computedFormatted === 'normal')) {
+    const fsParsed = parseNumeric((info?.computedStyles?.fontSize || '').trim());
+    if (fsParsed) computedFormatted = fmtNum(fsParsed.num * 1.2) + (fsParsed.unit || 'px') + ' (normal)';
+  } else if (prop === 'letterSpacing' && (!computedFormatted || computedFormatted === 'normal')) {
+    computedFormatted = '0px (normal)';
+  }
+  const hoverTip = computedFormatted ? 'Computed: ' + computedFormatted : '';
+  const tipAttrs = hoverTip ? ' data-dm-tip="' + escapeAttr(hoverTip) + '" title="' + escapeAttr(hoverTip) + '"' : '';
   const keywordChip = isKeyword
-    ? '<span class="dm-input-unit dm-input-unit-faint">(' + keyword.charAt(0).toUpperCase() + keyword.slice(1) + ')</span>'
-    : (displayUnit ? '<span class="dm-input-unit">' + displayUnit + '</span>' : '');
+    ? '<span class="dm-input-unit dm-input-unit-faint"' + tipAttrs + '>(' + keyword.charAt(0).toUpperCase() + keyword.slice(1) + ')</span>'
+    : (displayUnit ? '<span class="dm-input-unit"' + tipAttrs + '>' + displayUnit + '</span>' : '');
+  const lineHeightTitle = hoverTip || 'Unitless multiplier (1.5), length (24px), or normal';
   return '<div class="dm-field">' +
     (label ? '<label class="dm-field-label">' + label + '</label>' : '') +
-    '<div class="dm-input-shell">' +
-    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '"' + (isLineHeight ? ' aria-label="Line height" title="Unitless multiplier (1.5), length (24px), or normal"' : ' data-dm-numeric="1" data-dm-unit="' + escapeAttr(unit) + '" inputmode="decimal"') + ' data-dm-kw="' + escapeAttr(keyword) + '" placeholder="' + placeholder + '" value="' + escapeAttr(displayVal) + '"/>' +
+    '<div class="dm-input-shell"' + tipAttrs + '>' +
+    '<input type="text" class="dm-input dm-input-bare" data-dm-prop="' + prop + '"' + (isLineHeight ? ' aria-label="Line height"' + (hoverTip ? ' data-dm-tip="' + escapeAttr(hoverTip) + '"' : '') + ' title="' + escapeAttr(lineHeightTitle) + '"' : ' data-dm-numeric="1" data-dm-unit="' + escapeAttr(unit) + '" inputmode="decimal"' + tipAttrs) + ' data-dm-kw="' + escapeAttr(keyword) + '" placeholder="' + placeholder + '" value="' + escapeAttr(displayVal) + '"/>' +
     renderTokenBadge(prop) +
     keywordChip +
     '</div>' + renderTokenOverlays(prop) + '</div>';
@@ -4530,9 +4643,12 @@ function cornerRadius2x2(s: Record<string, string>): string {
     // Advanced. parseRadiusXY normalises elliptical → [x, y].
     const [xRaw] = parseRadiusXY(c.val);
     const formatted = formatPxValueForDisplay(xRaw);
-    return '<div style="position:relative;display:flex;align-items:center;gap:4px;min-width:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:5px;padding:4px 6px;">' +
+    const computedCorner = clampLenTokens(c.val);
+    const tipText = 'Computed: ' + computedCorner;
+    const tipAttrs = ' data-dm-tip="' + escapeAttr(tipText) + '" title="' + escapeAttr(c.label + ' · ' + tipText) + '"';
+    return '<div style="position:relative;display:flex;align-items:center;gap:4px;min-width:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:5px;padding:4px 6px;"' + tipAttrs + '>' +
       '<span style="font-family:inherit;font-size:11px;color:var(--dm-text-muted);width:14px;flex-shrink:0;text-align:center;">' + c.glyph + '</span>' +
-      '<input class="dm-input" data-dm-prop="' + c.prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" value="' + escapeAttr(formatted.display) + '" placeholder="0" title="' + c.label + '" aria-label="' + c.label + '" style="background:none;border:none;padding:2px;flex:1;min-width:0;font-size:11px;"/>' +
+      '<input class="dm-input" data-dm-prop="' + c.prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" value="' + escapeAttr(formatted.display) + '" placeholder="0"' + tipAttrs + ' aria-label="' + c.label + '" style="background:none;border:none;padding:2px;flex:1;min-width:0;font-size:11px;"/>' +
       renderTokenBadge(c.prop) +
       '<span style="font-size:9px;color:var(--dm-text-dim);flex-shrink:0;">' + formatted.unit + '</span>' +
       renderTokenOverlays(c.prop) +
@@ -4600,9 +4716,12 @@ function spacing2x2(s: Record<string, string>, kind: 'margin' | 'padding'): stri
   ];
   const cell = (c: typeof cells[0]): string => {
     const formatted = formatPxValueForDisplay(c.val);
-    return '<div style="display:flex;align-items:center;gap:4px;min-width:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:5px;padding:4px 6px;">' +
+    const computedSide = clampLenTokens(c.val);
+    const tipText = 'Computed: ' + computedSide;
+    const tipAttrs = ' data-dm-tip="' + escapeAttr(tipText) + '" title="' + escapeAttr(c.label + ' · ' + tipText) + '"';
+    return '<div style="display:flex;align-items:center;gap:4px;min-width:0;background:var(--dm-input-bg);border:1px solid var(--dm-input-border);border-radius:5px;padding:4px 6px;"' + tipAttrs + '>' +
       spacingSideIcon(kind, c.side) +
-      '<input class="dm-input" data-dm-prop="' + c.prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" value="' + escapeAttr(formatted.display) + '" placeholder="0" title="' + escapeAttr(c.label) + '" aria-label="' + escapeAttr(c.label) + '" style="background:none;border:none;padding:2px;flex:1;min-width:0;font-size:11px;"/>' +
+      '<input class="dm-input" data-dm-prop="' + c.prop + '" data-dm-numeric="1" data-dm-unit="' + escapeAttr(formatted.writeUnit) + '" inputmode="decimal" value="' + escapeAttr(formatted.display) + '" placeholder="0"' + tipAttrs + ' aria-label="' + escapeAttr(c.label) + '" style="background:none;border:none;padding:2px;flex:1;min-width:0;font-size:11px;"/>' +
       '<span style="font-size:9px;color:var(--dm-text-dim);flex-shrink:0;">' + formatted.unit + '</span>' +
     '</div>';
   };
@@ -7775,7 +7894,7 @@ function renderLayersTab(): string {
   const bulkVisButtons = (anyHiddenSelected ? '<button data-dm-bulk-action="show-all" title="Show selected layers" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('eye', 10) + ' Show</button>' : '') +
     (anyVisibleSelected ? '<button data-dm-bulk-action="hide-all" title="Hide selected layers" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;">' + icon('eyeClosed', 10) + ' Hide</button>' : '');
   const bulkBar = (msCount >= 2) ? (
-    '<div style="position:sticky;left:0;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--dm-separator);background:var(--dm-accent-bg);">' +
+    '<div style="position:sticky;top:0;left:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 10px;border-bottom:1px solid var(--dm-separator);background:var(--dm-bg);background-image:linear-gradient(var(--dm-accent-bg),var(--dm-accent-bg));">' +
       '<span style="font-size:9px;color:var(--dm-accent);font-weight:600;align-self:center;margin-right:2px;">' + msCount + ' selected</span>' +
       bulkVisButtons +
       '<button data-dm-bulk-action="clear-selection" title="Clear multi-selection" style="padding:3px 8px;background:var(--dm-bg);border:1px solid var(--dm-separator);border-radius:4px;color:var(--dm-text-secondary);cursor:pointer;font-size:9px;font-family:inherit;display:flex;align-items:center;gap:3px;margin-left:auto;">' + icon('x', 10) + ' Clear selection</button>' +
@@ -9648,10 +9767,11 @@ function renderChangesTab(): string {
   };
   const allItems = [...allItemsRaw].sort(sortItems);
 
-  if (allItems.length === 0 && siteChangeCount() === 0) return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:300px;color:var(--dm-text-dim);text-align:center;padding:40px;">' +
+  if (allItems.length === 0 && siteChangeCount() === 0) return '<div style="display:flex;flex-direction:column;align-items:center;justify-content:center;height:300px;color:var(--dm-text-dim);text-align:center;padding:32px 20px;">' +
       '<div style="margin-bottom:12px;color:var(--dm-text-dimmer);">' + icon('sparkles', 32) + '</div>' +
       '<div style="font-size:12px;font-weight:500;color:var(--dm-text-muted);">No changes yet</div>' +
-      '<div style="font-size:11px;margin-top:6px;color:var(--dm-text-dim);max-width:260px;line-height:1.5;">Edits you make on the page show up here, ready to copy as a prompt or send straight to your agent. Picking up where you left off? Import a previously exported JSON.</div>' +
+      '<p style="font-size:11px;margin:8px auto 0;padding:0 8px;color:var(--dm-text-dim);max-width:296px;line-height:1.5;">Edits you make on the page show up here, ready to copy as a prompt or send straight to your agent.</p>' +
+      '<p style="font-size:11px;margin:8px auto 0;padding:0 16px;color:var(--dm-text-dim);max-width:236px;line-height:1.5;">Picking up where you left off? Import a previously exported JSON.</p>' +
       // Import button mirrors the one in the populated-state action row,
       // so first-time + empty-state users can pull a saved session in
       // without any prior context.
@@ -11076,7 +11196,7 @@ function setupDelegation() {
     const el = (e.target as HTMLElement).closest<HTMLElement>('[data-dm-tip], [data-dm-tip-action], [title]');
     if (!el || el === hoverTipTarget || !root.contains(el)) return;
     const tag = el.tagName;
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if ((tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') && !el.dataset.dmTip) return;
     // Text buttons ("+ Add fill", "CSS", "Truncate") explain themselves; only
     // icon-only controls get a label. An explicit data-dm-tip always wins.
     if (!el.dataset.dmTip && /[a-z0-9]/i.test(el.textContent || '')) return;

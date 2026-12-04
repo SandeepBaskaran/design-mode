@@ -355,6 +355,30 @@ export function sizeFieldView(input: {
     }
   }
 
+  // Formula / token expressions (`calc(...)`, `min(...)`, `max(...)`, `clamp(...)`,
+  // `var(...)`) classify as `mode === 'unknown'` in `sizeModeFromValue`, which
+  // used to dump the raw CSS expression (`calc(var(-...`) into the narrow W/H
+  // input box. When the browser has resolved a numeric computed length, surface
+  // that calculated value in Fixed mode and keep the authored expression in
+  // `authoredText` so the hover tooltip still exposes the formula.
+  if (mode === 'unknown' && authored) {
+    const parsedComputed = parseNumeric(hint || computed);
+    if (parsedComputed) {
+      const unit = parsedComputed.unit || 'px';
+      const rounded = Math.round(parsedComputed.num * 100) / 100;
+      return {
+        mode: 'fixed',
+        displayValue: String(rounded === 0 ? 0 : rounded),
+        displayUnit: unit,
+        writeUnit: unit,
+        editable: true,
+        computedHint: hint,
+        authoredText: authored,
+        known,
+      };
+    }
+  }
+
   return {
     mode,
     displayValue: authored || '—',
