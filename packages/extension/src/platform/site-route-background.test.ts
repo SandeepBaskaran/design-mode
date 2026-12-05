@@ -5,6 +5,8 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import { createCommentStore } from '../background/comment-store';
 import { createSessionStore } from '../background/session-store';
+import { parseSseFrame, planReconnect } from '../content/cloud-stream';
+import { buildCloudSessionSummary } from '../content/mcp-items';
 import { isAnalyticsSender } from './analytics';
 
 const compiled = ts.transpileModule(readFileSync(new URL('../background/index.ts', import.meta.url), 'utf8'), {
@@ -53,6 +55,8 @@ function harness() {
       if (path === './comment-store') return { createCommentStore };
       if (path === './session-store') return { createSessionStore };
       if (path.endsWith('/polyfill') || path.endsWith('/page-component-context')) return {};
+      if (path.endsWith('/cloud-stream')) return { parseSseFrame, planReconnect };
+      if (path.endsWith('/mcp-items')) return { buildCloudSessionSummary };
       if (path.endsWith('/target')) return { IS_FIREFOX: false };
       if (path.endsWith('/panel')) return { setActionOpensPanel() {} };
       if (path.endsWith('/launch-surface')) return {
@@ -146,4 +150,28 @@ test('concurrent navigation requests keep their own target tabs', async () => {
   ]);
   assert.equal(results.every(result => result.ok), true);
   assert.deepEqual(h.updates, [{ tabId: 7, url: 'https://example.test/a' }, { tabId: 8, url: 'https://other.test/b' }]);
+});
+
+test('background cloud relay handlers authenticate content script senders and report cloud MCP status', async () => {
+  const h = harness();
+  const contentSender = { id: h.sender.id, tab: { id: 7 }, url: 'https://example.test/current' };
+  const ensureRes = await h.send({ type: 'DM_CLOUD_STREAM_ENSURE', mode: 'cloud', cloudUrl: 'https://mcp.designmode.app', cloudToken: 'dm_tok' }, contentSender);
+  assert.equal(ensureRes.ok, true);
+  assert.equal(typeof ensureRes.connected, 'boolean');
+
+  // Foreign sender or missing tab is rejected
+  assert.equal((await h.send({ type: 'DM_CLOUD_STREAM_ENSURE' }, { id: 'foreign', tab: { id: 7 } }, false)).ok, false);
+  assert.equal((await h.send({ type: 'DM_CLOUD_INBOX_POST', msg: { type: 'SESSION_UPDATE' } }, { id: 'foreign', tab: { id: 7 } }, false)).ok, false);
+
+  // SP_GET_MCP_STATUS returns cloud stream status directly without requiring content script round-trip
+  h.records['dm-mcp-mode'] = 'cloud';
+  const statusRes = await h.send({ type: 'SP_GET_MCP_STATUS' });
+  assert.equal(statusRes.mcpState, 'offline');
+  assert.equal(statusRes.connected, false);
+
+  // SP_APPLY_STYLE forwards elementId and selector for stale-ID fallback
+  const applyStyleRes = await h.send({ type: 'SP_APPLY_STYLE', targetTabId: 7, property: 'color', value: 'red', elementId: '42', selector: '.hero-title' });
+  assert.equal(applyStyleRes.routeGroups[0].routeKey, 'https://example.test/a');
+  assert.equal(h.forwards.at(-1)?.message.elementId, '42');
+  assert.equal(h.forwards.at(-1)?.message.selector, '.hero-title');
 });

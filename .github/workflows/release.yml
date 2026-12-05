@@ -381,6 +381,7 @@ jobs:
           # Listed review of <all_urls> is manual and can take days. approval-timeout 0
           # returns once AMO has accepted the upload and validation, without waiting
           # for a reviewer to sign the xpi.
+          set +e
           npx web-ext sign \
             --source-dir amo-source \
             --artifacts-dir amo-artifacts \
@@ -390,7 +391,23 @@ jobs:
             --approval-timeout 0 \
             --timeout 900000 \
             --no-input \
-            --no-config-discovery
+            --no-config-discovery 2>&1 | tee "$RUNNER_TEMP/amo-sign.log"
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            if grep -qi "Firefox Add-on Distribution Agreement" "$RUNNER_TEMP/amo-sign.log"; then
+              echo "::error::Mozilla AMO blocked the upload (HTTP 403 Forbidden) because the updated Firefox Add-on Distribution Agreement / Review Policies must be accepted on the AMO account. Sign in at https://addons.mozilla.org/en-US/developers/addon/api/key/ , click Accept, and re-run this job." >&2
+              if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+                {
+                  echo "### Firefox Add-ons upload blocked by AMO Distribution Agreement"
+                  echo "Mozilla returned \`403 Forbidden\` requesting acceptance of the updated **Firefox Add-on Distribution Agreement / Review Policies**."
+                  echo "1. Open <https://addons.mozilla.org/en-US/developers/addon/api/key/> in your browser and accept the agreement."
+                  echo "2. Re-run this failed job in GitHub Actions (no new tag or rebuild needed)."
+                } >> "$GITHUB_STEP_SUMMARY"
+              fi
+            fi
+            exit "$status"
+          fi
 
   publish-npm:
     name: npm

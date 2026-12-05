@@ -15,7 +15,7 @@
 import { authenticate, isTokenActive } from '../../lib/auth.js';
 import { readInbound } from '../../lib/store.js';
 import { logEvent } from '../../lib/log.js';
-import { getPresence } from '../../lib/presence.js';
+import { clearExtensionPresence, getPresence, touchExtensionPresence } from '../../lib/presence.js';
 import { corsHeaders, preflight, withCors } from '../../lib/cors.js';
 
 export const config = { runtime: 'nodejs' };
@@ -76,7 +76,8 @@ export async function GET(req: Request): Promise<Response> {
         controller.enqueue(encoder.encode(`event: ${event}\ndata: ${data}\n\n`));
         return true;
       };
-      await send('hello', JSON.stringify({ tenantId, version: '3.3.0' }));
+      await send('hello', JSON.stringify({ tenantId, version: '3.3.1' }));
+      try { await touchExtensionPresence(tenantId); } catch {}
 
       // Initial presence snapshot so the side panel doesn't wait
       // up to 30s for the first poll tick.
@@ -91,7 +92,10 @@ export async function GET(req: Request): Promise<Response> {
 
       const heartbeat = setInterval(async () => {
         try {
-          if (await isAuthorized()) controller.enqueue(encoder.encode(`: ping ${Date.now()}\n\n`));
+          if (await isAuthorized()) {
+            await touchExtensionPresence(tenantId);
+            controller.enqueue(encoder.encode(`: ping ${Date.now()}\n\n`));
+          }
         }
         catch { /* stream already closed */ }
       }, heartbeatMs);
@@ -120,6 +124,7 @@ export async function GET(req: Request): Promise<Response> {
       }, 30_000);
       presenceTimer.unref?.();
 
+      let sentReconnect = false;
       try {
         for await (const msg of readInbound({ tenantId, signal: readSignal, isAuthorized })) {
           if (!(await send('relay', JSON.stringify(msg)))) break;
@@ -131,7 +136,10 @@ export async function GET(req: Request): Promise<Response> {
         // Time budget used up (not a disconnect, revocation or error): tell the
         // client to reconnect immediately instead of letting Vercel kill us.
         if (deadline.signal.aborted && !ctrl.signal.aborted) {
-          await send('reconnect', JSON.stringify({ reason: 'max_duration' }));
+          sentReconnect = await send('reconnect', JSON.stringify({ reason: 'max_duration' }));
+          if (sentReconnect) {
+            try { await touchExtensionPresence(tenantId, 15); } catch {}
+          }
           logEvent('stream.reconnect', { tenantId, latencyMs: Date.now() - started });
         }
       } catch (err: any) {
@@ -142,6 +150,9 @@ export async function GET(req: Request): Promise<Response> {
         req.signal.removeEventListener('abort', onAbort);
         clearInterval(heartbeat);
         clearInterval(presenceTimer);
+        if (!sentReconnect) {
+          try { await clearExtensionPresence(tenantId); } catch {}
+        }
         try { controller.close(); } catch {}
         logEvent('stream.close', { tenantId, latencyMs: Date.now() - started });
       }

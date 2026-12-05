@@ -13,9 +13,9 @@
 
 import { PostHogMCP } from '@posthog/mcp';
 import { authenticate } from '../lib/auth.js';
-import { awaitResponse, publishInbound } from '../lib/store.js';
+import { awaitResponse, clearTenantSnapshot, getTenantSnapshot, publishInbound, saveTenantSnapshot } from '../lib/store.js';
 import { logEvent } from '../lib/log.js';
-import { bumpPresence } from '../lib/presence.js';
+import { bumpPresence, getExtensionPresence } from '../lib/presence.js';
 import { consumeQuota, consumeBurst, BURST_LIMIT, BURST_WINDOW_S } from '../lib/quota.js';
 import { corsHeaders, preflight, withCors } from '../lib/cors.js';
 import { randomBytes } from 'node:crypto';
@@ -64,9 +64,10 @@ function classifyCloudErrorType(result: { content?: unknown[] } | null | undefin
 }
 
 const TOOL_TIMEOUT_MS = 12_000;
+const OFFLINE_GRACE_MS = 1_500;
 const PROTOCOL_VERSION = '2024-11-05';
 // Keep in sync with APP_VERSION in packages/shared/src/constants.ts.
-const SERVER_VERSION = '3.3.0';
+const SERVER_VERSION = '3.3.1';
 
 interface ToolDef {
   name: string;
@@ -242,6 +243,45 @@ function rpcError(id: any, code: number, message: string, data?: any) {
   return { jsonrpc: '2.0', id, error: data === undefined ? { code, message } : { code, message, data } };
 }
 
+function buildOfflineSessionSummary(snapshot: { cachedAt: string; changes?: any; handoff?: any; summary?: any } | null) {
+  const cachedChanges = snapshot?.changes;
+  const cachedSummary = snapshot?.summary;
+  const styleChanges = Array.isArray(cachedChanges?.styleChanges)
+    ? cachedChanges.styleChanges.length
+    : (typeof cachedSummary?.totalStyleChanges === 'number' ? cachedSummary.totalStyleChanges : 0);
+  const textChanges = Array.isArray(cachedChanges?.textChanges)
+    ? cachedChanges.textChanges.length
+    : (typeof cachedSummary?.totalTextChanges === 'number' ? cachedSummary.totalTextChanges : 0);
+  const domChanges = Array.isArray(cachedChanges?.domChanges)
+    ? cachedChanges.domChanges.length
+    : (typeof cachedSummary?.totalDomChanges === 'number' ? cachedSummary.totalDomChanges : 0);
+  const comments = Array.isArray(cachedChanges?.comments)
+    ? cachedChanges.comments.length
+    : (typeof cachedSummary?.totalComments === 'number' ? cachedSummary.totalComments : 0);
+  const pageUrl = cachedChanges?.pageUrl || cachedSummary?.sessions?.[0]?.pageUrl;
+  const pageTitle = cachedChanges?.pageTitle || cachedSummary?.sessions?.[0]?.pageTitle || '';
+  return {
+    extensionConnected: false,
+    browserOnline: false,
+    activeSessions: 0,
+    sessions: pageUrl
+      ? [{
+          id: 'cached',
+          pageUrl,
+          pageTitle,
+          lastActivity: snapshot?.cachedAt || new Date().toISOString(),
+        }]
+      : [],
+    totalStyleChanges: styleChanges,
+    totalTextChanges: textChanges,
+    totalDomChanges: domChanges,
+    totalComments: comments,
+    pendingHandoff: snapshot?.handoff ?? cachedChanges?.handoff ?? cachedSummary?.pendingHandoff ?? null,
+    ...(snapshot ? { cached: true, cachedAt: snapshot.cachedAt } : {}),
+    message: 'Browser side panel is currently offline. Open the Design Mode side panel for live inspection.',
+  };
+}
+
 async function handleToolCall(tenantId: string, name: string, args: any): Promise<any> {
   const tool = TOOLS.find(t => t.name === name);
   if (!tool) {
@@ -253,9 +293,11 @@ async function handleToolCall(tenantId: string, name: string, args: any): Promis
   catch (error) {
     return { content: [{ type: 'text', text: `Invalid tool arguments: ${error instanceof Error ? error.message : String(error)}` }], isError: true };
   }
+  const isOnline = await getExtensionPresence(tenantId).catch(() => false);
+  const timeoutMs = isOnline ? TOOL_TIMEOUT_MS : OFFLINE_GRACE_MS;
   await publishInbound(tenantId, { type: built.type, requestId, payload: built.payload });
   try {
-    const reply = await awaitResponse(tenantId, requestId, TOOL_TIMEOUT_MS);
+    const reply = await awaitResponse(tenantId, requestId, timeoutMs);
     const error = reply.payload?.error;
     if (error) {
       return {
@@ -265,8 +307,34 @@ async function handleToolCall(tenantId: string, name: string, args: any): Promis
         isError: true,
       };
     }
+    if (name === 'get_changes' && reply.payload && typeof reply.payload === 'object') {
+      await saveTenantSnapshot(tenantId, { changes: reply.payload });
+    } else if (name === 'get_session_summary' && reply.payload && typeof reply.payload === 'object') {
+      await saveTenantSnapshot(tenantId, { summary: reply.payload });
+    } else if (name === 'clear_changes' && (!Array.isArray(args?.ids) || args.ids.length === 0)) {
+      await clearTenantSnapshot(tenantId);
+    }
     return { content: tool.toContent(reply.payload, args || {}) };
   } catch {
+    if (name === 'get_session_summary') {
+      const snapshot = await getTenantSnapshot(tenantId);
+      return {
+        content: tool.toContent(buildOfflineSessionSummary(snapshot), args || {}),
+      };
+    }
+    if (name === 'get_changes') {
+      const snapshot = await getTenantSnapshot(tenantId);
+      if (snapshot?.changes && typeof snapshot.changes === 'object') {
+        const cachedPayload = {
+          ...snapshot.changes,
+          ...(snapshot.handoff && !snapshot.changes.handoff ? { handoff: snapshot.handoff } : {}),
+          extensionConnected: false,
+          cached: true,
+          cachedAt: snapshot.cachedAt,
+        };
+        return { content: tool.toContent(cachedPayload, args || {}) };
+      }
+    }
     return {
       content: [{ type: 'text', text: 'Browser offline. Open the Design Mode side panel and try again.' }],
       isError: true,
@@ -283,8 +351,9 @@ async function handle(req: Request): Promise<Response> {
   // presence event to the extension SSE stream so the side panel
   // flips to "connected" immediately instead of waiting for the
   // 30s poll in stream.ts.
+  let wasNew = false;
   try {
-    const wasNew = await bumpPresence(row.tenantId);
+    wasNew = await bumpPresence(row.tenantId);
     if (wasNew) {
       await publishInbound(row.tenantId, {
         type: 'AGENT_PRESENCE',
@@ -315,6 +384,14 @@ async function handle(req: Request): Promise<Response> {
   try {
     switch (method) {
       case 'initialize': {
+        if (!wasNew) {
+          try {
+            await publishInbound(row.tenantId, {
+              type: 'AGENT_PRESENCE',
+              payload: { connected: true },
+            });
+          } catch {}
+        }
         const clientProtocol = typeof body?.params?.protocolVersion === 'string'
           ? body.params.protocolVersion
           : undefined;
@@ -340,6 +417,14 @@ async function handle(req: Request): Promise<Response> {
         break;
       }
       case 'tools/list': {
+        if (!wasNew) {
+          try {
+            await publishInbound(row.tenantId, {
+              type: 'AGENT_PRESENCE',
+              payload: { connected: true },
+            });
+          } catch {}
+        }
         const baseTools = TOOLS.map(t => ({
           name: t.name,
           description: t.description,

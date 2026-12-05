@@ -1,63 +1,69 @@
-# Agent notes
+# Agent & Contributor Guide
 
-Release process lives in [RELEASING.md](RELEASING.md). Keep this file
-short; if a rule grows, move the detail there.
+Project-level instructions for contributors and AI coding agents working on Design Mode. Release procedures live in [RELEASING.md](RELEASING.md) (including the [Release evidence & reporting contract](RELEASING.md#release-evidence--reporting-contract)).
+
+---
+
+## Workspaces
+
+- `packages/extension` — Chrome MV3, Firefox WebExtension, and Safari Web Inspector extension (TypeScript, Vite, no UI framework).
+- `packages/mcp-local` — Local MCP companion + WebSocket bridge (Node.js, TypeScript).
+- `packages/mcp-cloud` — Hosted and self-hostable MCP relay (`Node.js + Redis`, Vercel-compatible).
+- `packages/cli` — Standalone agent CLI (`@designmode-app/cli`, executable `designmode-app`).
+- `packages/shared` — Shared types, message schemas, and constants (re-exported via `@shared/...`).
+- `website/` — Next.js 16 / React 19 / Tailwind 4 / shadcn-ui marketing, documentation, and interactive demo site (light mode only).
+
+## Build & verification commands
+
+- **Shared Chrome + Firefox build (`packages/extension/dist/`):** One build and one merged `public/manifest.json` serve both Chrome and Firefox. Build with `npm run build:extension` from the repo root (or `node build.mjs` inside `packages/extension/`). Safari builds separately into `packages/extension/dist-safari/` via `node build.mjs --safari`.
+- **Merged manifest rules (`packages/extension/public/manifest.json`):** Chrome reads `side_panel`, `sidePanel`, and `background.service_worker`; Firefox reads `sidebar_action`, `background.scripts`, and `browser_specific_settings.gecko` (`strict_min_version: "140.0"` and `data_collection_permissions`). Never split `public/manifest.json` into separate Chrome/Firefox source manifests.
+- **Browser target flags (`packages/extension/src/platform/target.ts`):** Always branch on `IS_FIREFOX` / `IS_SAFARI` from `platform/target.ts` rather than ad-hoc `navigator.userAgent` checks.
+- **WebExtension API layer:** Import `src/platform/polyfill.ts` first in each entry point and use the promise-based `browser.*` namespace (`platform/panel.ts` adapts `chrome.sidePanel` vs Firefox `sidebarAction`).
+- **Store archives:** `npm run package:extension` writes `packages/extension/design-mode-extension.zip` (Chrome Web Store), `npm run package:extension:firefox` writes `packages/extension/design-mode-addon.zip` (Firefox AMO), and `npm run package:extension:source` writes `packages/extension/design-mode-firefox-source.zip` (AMO reviewer source archive).
+- **Typecheck & canonical verification:** Run `npm run typecheck:extension` to build `@design-mode/shared` declarations and typecheck the extension. Run `npm run verify` (`scripts/prepublish-check.mjs`) before opening a PR or cutting a release — CI runs the exact same 21-check gate.
+
+## Code conventions
+
+- **Comments explain WHY, never WHAT:** Only add comments for non-obvious constraints, invariants, or browser workarounds. Keep docstrings to a single concise line and do not leave task/caller history notes in source comments.
+- **No dead code or backwards-compat shims:** Delete unused symbols directly instead of leaving `_unused` variables or re-export shims.
+- **Validate at system boundaries:** Validate user input, imported JSON, page-derived DOM values, and external API responses; trust internal typed calls.
+
+## Security & privacy baseline
+
+- **Untrusted page boundary:** The side panel / inspector context is privileged (`tabs`, `scripting`, `storage`, and MCP credentials). Treat every string or DOM value coming from the inspected page as untrusted:
+  - Page-derived HTML → `sanitizeRichTextHtml` (`packages/extension/src/sidepanel/sidepanel.ts`). Never interpolate raw `el.innerHTML` into panel markup.
+  - Page-derived HTML attributes → `escapeAttr` (`packages/extension/src/content/helpers.ts`).
+  - Page-derived inline CSS values → `safeCssColor` (`packages/extension/src/sidepanel/sidepanel.ts`). `escapeAttr` alone is insufficient inside `style="..."`.
+- **Strict CSP:** Never use `eval`, `new Function`, or inline event handlers.
+- **Network & permissions:** Do not add new outbound network endpoints without user-controlled configuration and a corresponding update in [PRIVACY.md](PRIVACY.md). Do not add new manifest permissions without store-listing justification.
+- **No secrets in repo:** `.env*` files are gitignored. Cloud bearer tokens (`dm_...`) are generated client-side and stored in extension storage — never hardcoded.
+
+## Monorepo & MCP architecture
+
+- **Shared constants:** Keep shared version and option constants in `packages/shared/src/constants.ts` (`@shared/constants`).
+- **Synthetic CSS properties:** Non-CSS-native features use virtual properties intercepted in `applyStyle()` (`__layout_guides`, `__effect_overlay`, `__stroke_*`, `__fill_*`, `__guide_*`).
+- **Message routing:** Side panel → background (`packages/extension/src/background/index.ts`) → content script (`packages/extension/src/content/index.ts`). Every `SP_*` message requires a matching forward/handler rule.
+- **Canonical URLs:** Marketing site is `https://designmode.app` (never `.dev` or hyphenated variants). Cloud MCP endpoint is `https://mcp.designmode.app/mcp`.
+- **MCP modes & `mcpState`:** Three modes in UI order: **Cloud (default)**, **Local**, **Self-hosted**. `mcpState` is `offline` (transport down), `running` (transport open, waiting for agent), or `connected` (transport open and `AGENT_PRESENCE` / `HELLO` active). On Chrome and Firefox, the background service worker maintains the Cloud SSE stream and relays commands to the active tab.
+
+## Website & documentation conventions
+
+- **Website layout (`website/`):** Wrap only the page hero in `<Background>` and the final section in `<Background variant="bottom">`. Keep a single root `package-lock.json` for the npm workspace. When adding content routes (`website/src/content/{blog,comparisons,use-cases,docs}.ts`), keep `website/src/app/sitemap.ts` and `public/llms*.txt` in sync.
+- **Key documents:**
+  - `CHANGELOG.md` & `website/src/content/changelog.ts` — reverse-chronological release notes (`## [x.y.z] — YYYY-MM-DD`).
+  - `RELEASING.md` — release runbook, version-bump inventory, preflight/postcheck commands, and store recovery.
+  - `PRIVACY.md` & `SECURITY.md` — data-handling disclosures and vulnerability reporting policy.
+  - `FEATURES.md`, `DESIGN-PANEL.md`, `LAYERS.md`, `CHANGES.md`, `REMIX.md`, `PARITY.md` — product and UI reference docs.
+  - `SOURCE-BUILD-README.md` — root README packaged into `design-mode-firefox-source.zip` for Mozilla AMO reviewers.
+  - `docs/e2e-testcases.md` — manual and browser-automated regression catalogue.
 
 ## Release
 
-Merging to `main` is the release when that push changes root
-`package.json` to a version newer than the latest `v*` tag.
-Versioning and the file list for a bump are in RELEASING.md. Agents
-do not merge, tag, or run the Release workflow unless the maintainer
-asks.
+Merging to `main` is the release when that push changes root `package.json` to a version newer than the latest `v*` tag. `.github/workflows/release.yml` runs `npm run release:preflight` and `npm run verify`, creates and pushes the annotated `v<version>` tag, creates the GitHub Release with the store packages attached, and fans out to the **Chrome Web Store**, **Firefox Add-ons**, and **npm** (`@designmode-app/cli`) jobs.
 
-Pull-request extension zips are built by the `extension-zip` job in
-`.github/workflows/ci.yml`. How to sideload a PR build is in RELEASING.md.
+Before merging a release PR:
 
-When creating a worktree, set `git config user.name "Sandeep Baskaran"`
-and `git config user.email 29013187+SandeepBaskaran@users.noreply.github.com`
-in it.
-
-Run `npm run release:preflight` before `npm run verify`. After the
-tagged release's npm and store jobs (or a manual fallback publish)
-finish, run `npm run release:postcheck` (add `-- --tarball <path>` to
-confirm the registry shasum). It retries a stale npm `latest` tag and
-confirms the Chrome and Firefox jobs submitted this version. Report
-release readiness as `Gate | Status | Evidence | Next action` (failed
-checks stay open; unavailable native checks are `BLOCKED`, never
-simulated; each commit/push/merge/tag/publish requires explicit
-approval). Full rules are in [RELEASING.md](RELEASING.md#release-evidence--reporting-contract).
-
-After preflight and `npm run verify` are green on the commit you intend to ship:
-
-1. Merge into `main` and push `origin/main` with a normal (non-force)
-   push. If this push changes the version and that version is newer
-   than the latest `v*` tag, `.github/workflows/release.yml` creates
-   the annotated tag and publishes in that same run. **That run is
-   the release.** A push that does not change the version publishes
-   nothing. Agents do not push tags. The workflow builds and attaches
-   `design-mode-extension.zip` (Chrome), `design-mode-addon.zip`
-   (Firefox) and `designmode-for-safari.zip`. After that release job
-   succeeds, three separate jobs on the `release` environment submit
-   the Chrome zip, submit the Firefox zip plus the reviewer source
-   archive, and publish `@designmode-app/cli` with npm trusted
-   publishing (OIDC, no npm token). A missing store secret skips that
-   job. One publish job failing does not cancel the others. Credential
-   names and the npmjs.com trusted-publisher fields are in RELEASING.md.
-   See [packages/cli/PUBLISHING.md](packages/cli/PUBLISHING.md).
-2. **Safari:** use `packages/extension/designmode-for-safari.zip` from
-   the GitHub Release; Apple distribution is a separate maintainer step.
-2. **Manual fallback:** if a store job is skipped or fails, upload the
-   zips from the GitHub Release as documented in RELEASING.md. If the
-   npm job fails, the maintainer publishes the verified tarball in his
-   own interactive Terminal. If `npm whoami` returns 401, the agent may
-   run `npm login --auth-type=web` in the background and hand him the
-   printed `https://www.npmjs.com/login?next=/login/cli/...` link. Give
-   him this exact command (no `--otp` flag):
-   `cd <dir of verified tarball> && npm publish designmode-app-cli-<version>.tgz --access public`.
-   He approves in the browser with his passkey (Apple Passwords). Do
-   not ask for an authenticator code, and never put credentials, codes
-   or tokens in chat, source or logs. Agents cannot complete this step:
-   without a TTY, `npm publish` fails with `EOTP` even with
-   `--auth-type=web`. The registry can take 1 to 2 minutes to list the
-   version; then run postcheck.
+1. Bump the version across all required locations listed in [RELEASING.md](RELEASING.md) and update `CHANGELOG.md` and `website/src/content/changelog.ts`.
+2. Run `npm run release:preflight` and `npm run verify`.
+3. Do not push a `v*` tag by hand for a normal release — let `.github/workflows/release.yml` tag `main` after verification passes.
+4. After the `Release` workflow completes on `main`, run `npm run release:postcheck` to confirm the origin tag, GitHub Release assets, npm `latest` dist-tag, and Chrome/Firefox store submissions.

@@ -81,10 +81,10 @@ export const LEFTOVER_PATHSPEC_EXCLUDES = [
 ];
 
 export const LEFTOVER_IGNORED_FILES = new Set([
-  'docs/release-backfill.md',
   'packages/extension/src/content/cloud-readiness.test.ts',
   'scripts/release-preflight.test.mjs',
   'scripts/release-workflow.test.mjs',
+  'website/src/content/blog.ts',
 ]);
 
 const NETWORK_TIMEOUT_MS = 30_000;
@@ -744,6 +744,13 @@ export function judgeStoreJob({ jobName, status, conclusion, resultLines, versio
     return { status: 'FAIL', detail: `${jobName} job status is ${status}` };
   }
   if (conclusion !== 'success') {
+    const amoAgreement = resultLines.find((line) => /Firefox Add-on Distribution Agreement/i.test(line));
+    if (amoAgreement) {
+      return {
+        status: 'FAIL',
+        detail: `${jobName} job conclusion is ${conclusion || 'unset'}: accept the updated AMO Distribution Agreement at https://addons.mozilla.org/en-US/developers/addon/api/key/ and re-run the job`,
+      };
+    }
     return { status: 'FAIL', detail: `${jobName} job conclusion is ${conclusion || 'unset'}` };
   }
   if (jobName === CHROME_STORE_JOB) {

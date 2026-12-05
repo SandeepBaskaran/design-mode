@@ -20,10 +20,19 @@ import { kv } from './kv.js';
 import { logEvent } from './log.js';
 
 export const STREAM_TTL_S = 60;
+export const SNAPSHOT_TTL_S = 1800; // 30 minutes
 export const POLL_INTERVAL_MS = 250;
 
 export function inboundKey(tenantId: string): string { return `inbound:${tenantId}`; }
 export function responseKey(tenantId: string, requestId: string): string { return `resp:${tenantId}:${requestId}`; }
+export function snapshotKey(tenantId: string): string { return `snapshot:${tenantId}`; }
+
+export interface TenantSnapshot {
+  cachedAt: string;
+  changes?: any;
+  handoff?: any;
+  summary?: any;
+}
 
 export interface RelayMessage {
   type: string;
@@ -91,4 +100,42 @@ export async function awaitResponse(tenantId: string, requestId: string, timeout
     await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
   }
   throw new Error('Timed out waiting for extension response.');
+}
+
+export async function getTenantSnapshot(tenantId: string): Promise<TenantSnapshot | null> {
+  try {
+    const c = await kv();
+    const raw = await c.get(snapshotKey(tenantId));
+    if (typeof raw !== 'string') return null;
+    return JSON.parse(raw) as TenantSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveTenantSnapshot(
+  tenantId: string,
+  patch: Partial<Omit<TenantSnapshot, 'cachedAt'>>,
+): Promise<void> {
+  try {
+    const c = await kv();
+    const existing = (await getTenantSnapshot(tenantId)) || { cachedAt: new Date().toISOString() };
+    const next: TenantSnapshot = {
+      ...existing,
+      ...patch,
+      cachedAt: new Date().toISOString(),
+    };
+    await c.set(snapshotKey(tenantId), JSON.stringify(next), { EX: SNAPSHOT_TTL_S });
+  } catch {
+    /* non-fatal */
+  }
+}
+
+export async function clearTenantSnapshot(tenantId: string): Promise<void> {
+  try {
+    const c = await kv();
+    await c.del(snapshotKey(tenantId));
+  } catch {
+    /* non-fatal */
+  }
 }

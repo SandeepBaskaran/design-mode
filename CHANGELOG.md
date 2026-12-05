@@ -8,6 +8,27 @@ versions use [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [3.3.1] — 2026-12-05
+
+### Added
+
+- Background service worker Cloud SSE relay for Chrome and Firefox so a single multiplexed Cloud MCP connection survives tab reloads and route transitions without dropping the session.
+- Redis extension-presence fast-fail (`ext_presence:<tenantId>`) and snapshot caching (`snapshot:<tenantId>`) in `mcp-cloud` so offline health checks return in ~1.5s and `get_changes` can serve the latest cached snapshot while a tab is reloading or closed.
+- Automatic free Cloud device-token registration when opening the Send to Agent Setup Popup in Cloud mode without an existing token.
+
+### Changed
+
+- `get_session_summary` now returns `{ extensionConnected: false, browserOnline: false }` with `isError: false` when the browser is offline, so agent readiness probes no longer fail as tool errors.
+- `initialize` and `tools/list` in `mcp-cloud` now always broadcast `AGENT_PRESENCE` to the extension SSE stream so the side panel transitions from `Waiting for agent` to `Connected` immediately.
+- Send Setup Popup live probing now auto-reconnects offline Cloud and Self-hosted transports in addition to Local mode.
+
+### Fixed
+
+- Auto-reinjects the content script and retries when forwarding side-panel commands to a tab whose content script was unloaded or discarded.
+- Allowed non-mutating inspector toggle/hover messages (`SET_INSPECT`, `TOGGLE_INSPECT`, `DESELECT`, `HOVER_ELEMENT`, `UNHOVER_ELEMENT`, `RECONFIGURE_TRANSPORT`) while route rendering is pending, and guarded comment-mode inspect reconciliation when the page is unavailable or navigating.
+- Added unique-selector fallback resolution (`resolveTargetElement`) when a framework re-render strips `data-dm-id`, and recorded `MoveCommand` undo/redo entries for `move-up` / `move-down` actions.
+- Added `<textarea>` + `document.execCommand('copy')` clipboard fallback across `Copy as prompt`, Setup Popup copy, and MCP token/config copy when `navigator.clipboard.writeText` rejects after async round-trips.
+
 ## [3.3.0] — 2026-12-03
 
 ### Added

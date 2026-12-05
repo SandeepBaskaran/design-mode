@@ -14,7 +14,7 @@ import { captureImportDomRollback } from './import-transaction';
 import { captureTrackerRollback, persistImportedSession, requestStopFeedback, syncAllChanges } from './change-tracker';
 import { captureTokenRollback } from './root-var-store';
 import { captureCommentPinsRollback } from './comments';
-import { DEFAULT_WS_PORT } from '@shared/constants';
+import { DEFAULT_WS_PORT, DATA_ATTR } from '@shared/constants';
 import { getElementById, getOrAssignId, generateSelector, commentSelector, reserveIdsAtLeast } from './helpers';
 import { setLayoutGuides as setLayoutGuidesOverlay, clearAllLayoutGuides, getLayoutGuidesFor } from './layout-guides';
 import {
@@ -26,7 +26,7 @@ import { showHover, hideHover, showSelect, hideSelect, destroyOverlays, resetOve
 import { enableInspect, disableInspect, isInspectActive, getSelectedElementId, hasExplicitSelection, setSelectedElementId, buildElementInfo, getComputedStylesBlock } from './inspector';
 import type { ElementInfo } from './inspector';
 import { initCustomCursor, applyBaseCursor, clearBaseCursor } from './custom-cursor';
-import { getStyleChanges, getTextChanges, getDomChanges, clearAllChanges, applyStyleChange, applyWithCompanions, computeCompanions, applyTextChange, applyHtmlChange, applyAttributeChange, removeStyleChange, removeDomChange, removeTextChange, recordDomChange, connectToServer, disconnectFromServer, isConnected, isAgentConnected, getChangeReport, reorderChange, getAllChanges, replaySession, setOverridesEnabled, applyChangesPayload, setUnhandledMessageHandler, sendRelayResponse, setChangesStatus, syncCommentChange, syncCommentDeleted, stageAgentHandoff, getFeedbackSessionView, isLiveFeedbackSupported, stopFeedbackSessionFromUi } from './change-tracker';
+import { getStyleChanges, getTextChanges, getDomChanges, clearAllChanges, applyStyleChange, applyWithCompanions, computeCompanions, applyTextChange, applyHtmlChange, applyAttributeChange, removeStyleChange, removeDomChange, removeTextChange, recordDomChange, connectToServer, disconnectFromServer, isConnected, isAgentConnected, getChangeReport, reorderChange, getAllChanges, replaySession, setOverridesEnabled, applyChangesPayload, setUnhandledMessageHandler, sendRelayResponse, setChangesStatus, syncCommentChange, syncCommentDeleted, stageAgentHandoff, getFeedbackSessionView, isLiveFeedbackSupported, stopFeedbackSessionFromUi, receiveCloudRelayMessage, applyCloudStreamStatus } from './change-tracker';
 import { isSafeRichTextHref } from '../rich-text-preservation';
 import { copyElement, pasteElement, duplicateElement, moveElement } from './html-editor';
 import { shouldSuppressShortcut } from './shortcut-binding';
@@ -954,7 +954,7 @@ async function openConfiguredTransport(isCurrent = () => on && dmIsActiveInstanc
     // dot stays "offline" and the panel's tooltip points the user to
     // the MCP page → Connect to Cloud.
     if (typeof cloudToken !== 'string' || !cloudToken || typeof cloudUrl !== 'string' || !cloudUrl) { disconnectFromServer(); return; }
-    connectToServer({ mode, cloudToken, cloudUrl });
+    connectToServer({ mode, cloudToken, cloudUrl, useBackgroundRelay: !IS_SAFARI });
   } catch {
     // An unreadable preference is not consent to dial a different transport.
     if (isCurrent()) disconnectFromServer();
@@ -1346,18 +1346,49 @@ async function removeSingleChangeById(id: string): Promise<boolean> {
   return false;
 }
 
+function resolveTargetElement(elementId?: string | null, selector?: string | null): { id: string; el: HTMLElement } | null {
+  const candidateId = (typeof elementId === 'string' && elementId) ? elementId : getSelectedElementId();
+  if (candidateId) {
+    const byId = getElementById(candidateId);
+    if (byId) return { id: candidateId, el: byId };
+  }
+  if (typeof selector === 'string' && selector.trim()) {
+    try {
+      const matches = document.querySelectorAll(selector);
+      if (matches.length === 1 && matches[0] instanceof HTMLElement && !matches[0].hasAttribute('data-design-mode-overlay')) {
+        const el = matches[0];
+        const stampedId = candidateId || getOrAssignId(el);
+        el.setAttribute(DATA_ATTR, stampedId);
+        return { id: stampedId, el };
+      }
+    } catch {}
+  }
+  return null;
+}
+
 function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => void) {
   // Decline if a newer injection has superseded this instance (see the
   // re-injection guard at the top). Exactly one instance answers each
   // message, so the panel's round-trips can't be corrupted by duplicates.
   if (!dmIsActiveInstance()) return;
-  if (!canEditRoute() && !/^(GET_|EXPORT_)/.test(msg.type) && !['PING', 'CLEAR_SITE_CHANGES', 'CLEAR_ROUTE_CHANGES', 'CLEAR_CHANGES', 'SEND_TO_AGENT', 'STOP_FEEDBACK_SESSION', 'DEACTIVATE_DESIGN_MODE'].includes(msg.type)) {
+  if (!canEditRoute() && !/^(GET_|EXPORT_)/.test(msg.type) && !['PING', 'CLEAR_SITE_CHANGES', 'CLEAR_ROUTE_CHANGES', 'CLEAR_CHANGES', 'SEND_TO_AGENT', 'STOP_FEEDBACK_SESSION', 'DEACTIVATE_DESIGN_MODE', 'SET_INSPECT', 'TOGGLE_INSPECT', 'DESELECT', 'HOVER_ELEMENT', 'UNHOVER_ELEMENT', 'RECONFIGURE_TRANSPORT', 'CLOUD_RELAY_DISPATCH', 'CLOUD_STREAM_STATUS'].includes(msg.type)) {
     sendResponse({ ok: false, error: 'Route rendering is not confirmed. Wait for the page or reload it before editing.' });
     return;
   }
   switch (msg.type) {
     // Ping for checking if content script is injected
     case 'PING': sendResponse({ ok: true }); break;
+
+    case 'CLOUD_RELAY_DISPATCH': {
+      receiveCloudRelayMessage(msg.msg);
+      sendResponse({ ok: true });
+      break;
+    }
+    case 'CLOUD_STREAM_STATUS': {
+      applyCloudStreamStatus({ connected: !!msg.connected, agentConnected: !!msg.agentConnected });
+      sendResponse({ ok: true });
+      break;
+    }
 
     case 'ACTIVATE_DESIGN_MODE': enable(); sendResponse(getFullState()); break;
     case 'DEACTIVATE_DESIGN_MODE': disable(); sendResponse(getFullState()); break;
@@ -1781,9 +1812,10 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     }
 
     case 'SET_TEXT': {
-      const sid = getSelectedElementId();
+      const resolved = resolveTargetElement(msg.elementId, msg.selector);
+      const sid = resolved?.id || getSelectedElementId();
       if (sid && msg.text !== undefined) {
-        const el = getElementById(sid);
+        const el = resolved?.el || getElementById(sid);
         if (el) {
           const oldText = el.textContent || '';
           if (oldText !== msg.text) {
@@ -1802,9 +1834,10 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     // Rich text save — sets innerHTML so bold/italic/lists/links survive.
     // The undoStack entry records the OLD innerHTML; revert via el.innerHTML.
     case 'SET_HTML': {
-      const sid = typeof msg.elementId === 'string' ? msg.elementId : '';
+      const resolved = resolveTargetElement(msg.elementId, msg.selector);
+      const sid = resolved?.id || (typeof msg.elementId === 'string' ? msg.elementId : '');
       if (sid && typeof msg.html === 'string') {
-        const el = getElementById(sid);
+        const el = resolved?.el || getElementById(sid);
         if (el) {
           const oldHtml = el.innerHTML || '';
           applyHtmlChange(sid, msg.html, undefined, true);
@@ -1822,10 +1855,11 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     }
 
     case 'SET_ATTRIBUTE': {
-      const sid = typeof msg.elementId === 'string' ? msg.elementId : '';
+      const resolved = resolveTargetElement(msg.elementId, msg.selector);
+      const sid = resolved?.id || (typeof msg.elementId === 'string' ? msg.elementId : '');
       const value = typeof msg.value === 'string' ? msg.value.trim() : '';
       if (sid && msg.attributeName === 'href' && (!value || isSafeRichTextHref(value))) {
-        const el = getElementById(sid);
+        const el = resolved?.el || getElementById(sid);
         if (el?.tagName === 'A') {
           const oldValue = el.getAttribute('href') || '';
           applyAttributeChange(sid, 'href', value);
@@ -1842,7 +1876,9 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     }
 
     case 'APPLY_STYLE': {
-      const sid = getSelectedElementId();
+      const resolved = resolveTargetElement(getSelectedElementId() || msg.elementId, msg.selector);
+      const sid = resolved?.id || getSelectedElementId() || (typeof msg.elementId === 'string' && getElementById(msg.elementId) ? msg.elementId : null);
+      if (sid && !getSelectedElementId()) setSelectedElementId(sid);
       if (sid && msg.property) {
         // Targets: in multi-select mode, apply to every selected element
         // (one change record each so the Changes tab shows the full impact
@@ -1983,7 +2019,11 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     // state) and a "moving through one tab at a time" feeling. One
     // message, one re-paint, one info refresh, one Changes-tab group.
     case 'APPLY_STYLES': {
-      const sid = getSelectedElementId();
+      const resolved = typeof resolveTargetElement === 'function'
+        ? resolveTargetElement(getSelectedElementId() || msg.elementId, msg.selector)
+        : null;
+      const sid = resolved?.id || getSelectedElementId() || (typeof msg.elementId === 'string' && getElementById(msg.elementId) ? msg.elementId : null);
+      if (sid && !getSelectedElementId() && typeof setSelectedElementId === 'function') setSelectedElementId(sid);
       if (!sid || !Array.isArray(msg.changes)) {
         sendResponse({ error: 'No element selected' });
         break;
@@ -2088,7 +2128,8 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     }
 
     case 'DOM_ACTION': {
-      const sid = getSelectedElementId();
+      const resolved = resolveTargetElement(msg.elementId || getSelectedElementId(), msg.selector);
+      const sid = resolved?.id || (typeof msg.elementId === 'string' && getElementById(msg.elementId) ? msg.elementId : null) || getSelectedElementId();
       const requestedIds = Array.isArray(msg.elementIds)
         ? msg.elementIds.filter((id: unknown): id is string => typeof id === 'string')
         : [];
@@ -2106,8 +2147,18 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
             .filter((id: unknown): id is string => typeof id === 'string' && Boolean(id));
           deleteSelectedElements(ids);
         } break;
-        case 'move-up': if (sid) moveElement(sid, 'up'); break;
-        case 'move-down': if (sid) moveElement(sid, 'down'); break;
+        case 'move-up':
+        case 'move-down': {
+          if (sid) {
+            const el = getElementById(sid);
+            const finishMove = el ? beginMove(el, sid) : null;
+            if (moveElement(sid, msg.action === 'move-up' ? 'up' : 'down') && finishMove) {
+              const command = finishMove();
+              if (command) { undoStack.push(command); redoStack.length = 0; }
+            }
+          }
+          break;
+        }
       }
       getChangesPayload().then(p => sendResponse({ info: newInfo ? { ...newInfo, element: undefined } : null, ...p, undoCount: undoStack.length, redoCount: redoStack.length })).catch(error => sendResponse({ ok: false, error: String(error) }));
       break;

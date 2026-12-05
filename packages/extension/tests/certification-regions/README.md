@@ -2,9 +2,7 @@
 
 ## Verified result
 
-Chrome for Testing (`HeadlessChrome/151.0.0.0`), isolated disposable profile, installed unpacked extension: **15/15 cases passed**, exit 0. `npm run build:extension` also exited 0. Firefox was not launched. No production fixes, website edits, telemetry actions, MCP relay actions, staging, or commits were performed. The installed harness blocks non-loopback traffic with routing plus an invalid outbound proxy.
-
-Source: read-only copy of dirty parent `/Users/sandeepbaskaran/Documents/design-mode/.worktrees/feat-next-release/.worktrees/subagent-sa-0-b581b0be`; `seed-manifest.json` records 533 copied files and SHA-256 values. Final child verification found zero seed mismatches. This is the seed at copy time, not a claim about the parent's later source17 changes. Node dependencies were copied locally, excluding `@design-mode`; verification found no outside-root symlinks. Generated dist lives in this child.
+Chrome for Testing (`HeadlessChrome/151.0.0.0`), isolated disposable profile, installed unpacked extension: **15/15 cases passed**, exit 0. `npm run build:extension` also exited 0. The installed harness blocks non-loopback traffic with routing plus an invalid outbound proxy.
 
 ## Coverage
 
@@ -19,22 +17,19 @@ Source: read-only copy of dirty parent `/Users/sandeepbaskaran/Documents/design-
 | 6.8 | 1 | Real hover over unobscured pin does not inspect extension UI (actual hover overlay display:none); click still opens comment |
 | 6.2 | 1 | Browser-delivered Alt+C opens composer with focused textarea |
 
-Scope limits: Chrome bound panel tab, not native Chrome sidepanel; browser-generated keyboard, not physical macOS input. 6.8 selects a different element before hovering to avoid the selected element's overlapping resize handle. First-run evidence preserves that overlap observation; it is not counted as a product fix. Scroll checks use vertical scrolling. No Firefox claim.
+Scope limits: Chrome bound panel tab, not native Chrome sidepanel; browser-generated keyboard, not physical macOS input. 6.8 selects a different element before hovering to avoid the selected element's overlapping resize handle. Scroll checks use vertical scrolling.
 
-## Files / evidence
+## Files
 
 - `regions.cjs`: suite, requiring only fixed named evaluators from `../certification/panel-actions.cjs` for panel evaluations; arbitrary evaluation is content-only.
 - `fixture.html`: synthetic localhost-only fixture.
-- `seed-manifest.json`: seed SHA provenance.
-- `run1.log`, `evidence-run1/`: first attempt, exit 1, 8 passed / 7 failed. Six failures were test assertions incorrectly expecting ordinary div text in Design (UI correctly showed `div#other`; editing also stayed in Changes). One was pin hover blocked by the selected element's resize handle. Preserved, not overwritten.
-- `run2.log`, `evidence-run2/regions-results.json`: corrected suite, 15 passed / 0 failed, exit 0. 30 screenshots (panel and page per case). On any failed case the final assertion makes the process fail nonzero after recording all cases.
 
-## Reproduce from this child worktree
+## Reproduce locally
 
 ```sh
 npm run build:extension
-NODE_PATH=/Users/sandeepbaskaran/Documents/design-mode-recovery/20260926-212555/browser-test-node_modules \
-CHROME_BINARY='/Users/sandeepbaskaran/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing' \
+NODE_PATH=/path/to/node_modules \
+CHROME_BINARY='/path/to/Google Chrome for Testing' \
 DM_CERTIFICATION_MODULE="$PWD/packages/extension/tests/certification-regions/regions.cjs" \
 DM_CERTIFICATION_FIXTURE="$PWD/packages/extension/tests/certification-regions/fixture.html" \
 DM_ACCEPTANCE_OUT="$PWD/packages/extension/tests/certification-regions/evidence-rerun" \

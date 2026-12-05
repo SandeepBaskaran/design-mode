@@ -301,6 +301,19 @@ test('store jobs pass on the acceptance lines and fail a real secret skip', () =
   });
   assert.equal(failedJob.status, 'FAIL');
   assert.match(failedJob.detail, /conclusion is failure/);
+
+  const amoAgreementJob = judgeStoreJob({
+    jobName: FIREFOX_STORE_JOB,
+    status: 'completed',
+    conclusion: 'failure',
+    version: '3.3.0',
+    resultLines: [
+      'WebExtError: Upload failed: Forbidden',
+      '{"detail": "Please read and accept our Firefox Add-on Distribution Agreement as well as our Review Policies and Rules by visiting https://addons.mozilla.org/en-US/developers/addon/api/key/"}',
+    ],
+  });
+  assert.equal(amoAgreementJob.status, 'FAIL');
+  assert.match(amoAgreementJob.detail, /addons\.mozilla\.org\/en-US\/developers\/addon\/api\/key/);
 });
 
 test('release run selection and public listing parsers', () => {

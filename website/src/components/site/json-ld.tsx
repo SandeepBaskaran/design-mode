@@ -65,7 +65,7 @@ export const softwareApplicationSchema = {
   downloadUrl: [CHROME_URL, FIREFOX_URL, SAFARI_URL],
   installUrl: [CHROME_URL, FIREFOX_URL, SAFARI_URL],
   sameAs: [REPO_URL, CHROME_URL, FIREFOX_URL, SAFARI_URL],
-  softwareVersion: "3.3.0",
+  softwareVersion: "3.3.1",
   dateModified: "2026-12-03",
   featureList: [
     "Live visual inspection and editing of layout, typography, colour, fills, strokes, effects, motion and DOM structure",
