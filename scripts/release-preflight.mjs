@@ -81,7 +81,6 @@ export const LEFTOVER_PATHSPEC_EXCLUDES = [
 ];
 
 export const LEFTOVER_IGNORED_FILES = new Set([
-  'docs/release-backfill.md',
   'packages/extension/src/content/cloud-readiness.test.ts',
   'scripts/release-preflight.test.mjs',
   'scripts/release-workflow.test.mjs',

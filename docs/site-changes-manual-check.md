@@ -4,13 +4,13 @@ Use synthetic edits only. Do not clear changes on a site containing work you wan
 
 ## Load the tested build
 
-The build is `packages/extension/dist/` in the main checkout, not a task worktree.
+The build output is `packages/extension/dist/`.
 
 - **Chrome:** open `chrome://extensions`, reload the existing unpacked Design Mode extension (or Load unpacked → that directory), then reload your fixture tabs.
 - **Firefox:** open `about:debugging#/runtime/this-firefox`, Load Temporary Add-on → `packages/extension/dist/manifest.json`. Reload if already loaded; permit access to the fixture if prompted.
 - Keep MCP disconnected for this round. No real agent or external service is needed.
 
-The local synthetic fixture, when running, is http://127.0.0.1:43179/ with Home, About and Contact links. The assistant's fixture server is temporary; ask to restart it if the link stops working.
+Serve a local synthetic fixture with Home, About and Contact routes over `http://127.0.0.1` to test multi-route persistence.
 
 ## One acceptance round
 

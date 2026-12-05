@@ -45,7 +45,7 @@ def run(item):
     dest = OUT / browser / name
     dist = ROOT / 'packages/extension/dist'
     if dist.is_symlink() or not dist.resolve().is_relative_to(ROOT):
-        raise RuntimeError('Refusing an extension build outside this worktree; detach dist symlink and rebuild locally')
+        raise RuntimeError('Refusing an extension build outside this repository checkout; detach dist symlink and rebuild locally')
     dest.mkdir(parents=True, exist_ok=True)
     before = fingerprint()
     (dest / 'source-sha256.json').write_text(json.dumps(before, indent=2))

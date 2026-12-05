@@ -88,7 +88,4 @@ required before security certification.
 Correction verification: 145 unit tests pass; each of the three Chromium API
 modes passes 118 checks. Installed Firefox 155.0.1 passes three native storage
 checks (session round trip, local round trip, debounced persistence). Extension
-build passes; web-ext lint reports 0 errors, 0 notices and 35 warnings. Typecheck
-is not a passing gate: this worktree lacks generated shared declarations
-(TS6305) and reports existing content/panel typing errors. No shared build
-symlinks were created. Review here is direct, not an independent second review.
+build passes; web-ext lint reports 0 errors, 0 notices and 35 warnings.

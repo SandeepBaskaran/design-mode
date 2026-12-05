@@ -13,8 +13,6 @@ OUT = Path(os.environ.get('DM_FANOUT_OUT', str(ROOT / 'fanout-evidence' / 'verif
 OUT.mkdir(parents=True, exist_ok=False)
 DIST = Path(os.environ.get('DM_EXTENSION_DIST', str(ROOT / 'packages/extension/dist'))).resolve()
 env = os.environ.copy()
-env.setdefault('NODE_PATH', '/Users/sandeepbaskaran/Documents/design-mode-recovery/20260926-212555/browser-test-node_modules')
-env.setdefault('CHROME_BINARY', '/Users/sandeepbaskaran/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing')
 env['DM_EXTENSION_DIST'] = str(DIST)
 
 def fingerprint():

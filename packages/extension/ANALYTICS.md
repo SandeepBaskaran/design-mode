@@ -276,12 +276,12 @@ Editor and clipboard actions remain available without analytics consent.
 ## Verification
 
 A separate maintainer-authorised configured-extension run verified **12 received
-PostHog events** in project 629592. Its durable local report is
-`design-mode-recovery/ten-batch-consolidation/analytics-real/REPORT.md` (outside
-this repository). That receipt evidence applies to that tested build and observed
-actions, not every event family, subsequent code, store packaging, account billing
-or retention settings. Rebuild and reverify the final artifact before release;
-this build-command change was tested with fake configuration and sends no events.
+PostHog events** in project 629592 (retained in the maintainer's offline release
+verification archive outside this repository). That receipt evidence applies to
+that tested build and observed actions, not every event family, subsequent code,
+store packaging, account billing or retention settings. Rebuild and reverify the
+final artifact before release; this build-command change was tested with fake
+configuration and sends no events.
 
 Run from the repository root:
 

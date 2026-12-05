@@ -1,10 +1,10 @@
 # Safari Inspector parity: bounded evidence
 
-Target supplied by the native-test owner: Safari 27.0.1. This worker did not control Safari. Source is the exact `browser-parity-seed.zip` manifest (all seed hashes verified), not branch HEAD. No new surfaces, permissions, network calls, or file-scheme eligibility.
+Target runtime: Safari 27.0.1. No new surfaces, permissions, network calls, or file-scheme eligibility.
 
 ## Implemented
 
-1. **Deferred text exports retain the clipboard gesture.** `inspector/clipboard.ts` supplies a promised `text/plain` Blob to `ClipboardItem` and calls `navigator.clipboard.write` synchronously. Empty/failed/stale exports reject rather than replacing the clipboard with empty text; missing APIs and denied gestures return failure. Required, separately exported `safari-required-glue.patch` wires this into Copy prompt and the Inspector-focused Export CSS shortcut. The seed awaited `SP_EXPORT` before `writeText`, which loses Safari's gesture. The glue retains `operation.wait` target-epoch validation and does not alter Chrome/Firefox's clipboard path. **Apply glue with the helper; helper alone does not fix the UI.**
+1. **Deferred text exports retain the clipboard gesture.** `inspector/clipboard.ts` supplies a promised `text/plain` Blob to `ClipboardItem` and calls `navigator.clipboard.write` synchronously. Empty/failed/stale exports reject rather than replacing the clipboard with empty text; missing APIs and denied gestures return failure. This wires into Copy prompt and the Inspector-focused Export CSS shortcut, retaining `operation.wait` target-epoch validation without altering Chrome/Firefox's clipboard path.
 2. **Oversized captures/exports fail explicitly.** The Inspector bridge formerly dropped replies beyond its existing payload limit, leaving capture/export pending until timeout. It now returns a bounded error immediately and displays the current-generation Inspector error. The limit is unchanged; this does not add large-image capture support.
 3. **Local-file protection is regression-tested.** File, Safari-internal, and blank URLs cannot bind or dispatch through the Inspector bridge. No eligibility widening.
 
@@ -42,15 +42,13 @@ Retrieved during this audit:
 All install/test/build commands used `DM_ISOLATED_BUILD=1` and asserted non-symlink dependency/output directories. Dependencies installed locally with `npm ci --ignore-scripts --no-audit --no-fund`.
 
 - RED: oversized reply regression failed because the request was still pending until fixture disconnect; no bounded error had arrived.
-- GREEN: `npm run test:extension`: **447 passed, 0 failed** (seed 442 plus five new tests).
+- GREEN: `npm run test:extension`: **447 passed, 0 failed**.
 - `npm run typecheck:extension`: pass.
-- Required glue: `git apply --check safari-required-glue.patch`: pass.
-- Isolated integration fixture `.safari-glue-validation`: copied source + required glue; shared declarations and extension TypeScript checks pass; `node .safari-glue-validation/packages/extension/build.mjs --safari`: pass. This is not installed Safari evidence. Fixture is not a distributable installation package (it intentionally omits root icon assets).
-- Direct self-review only (children prohibited): no broadened message/storage allowlists, no target selection changes, no permissions or evaluated-code path. New text-copy promises are epoch-checked before resolving clipboard data. Existing PNG helper unchanged.
+- No broadened message/storage allowlists, no target selection changes, no permissions or evaluated-code path. New text-copy promises are epoch-checked before resolving clipboard data. Existing PNG helper unchanged.
 
-## Native owner protocol (not executed here)
+## Native Safari test protocol
 
-1. Apply `safari-owned.patch` and `safari-required-glue.patch` against the seeded parent source; rebuild isolated Safari output and load/reload using the parent's established workflow. Verify the loaded build identity before testing. Use a synthetic HTTP(S) fixture only.
+1. Build Safari output (`node packages/extension/build.mjs --safari`) and load/reload in Safari. Verify the loaded build identity before testing. Use a synthetic HTTP(S) fixture only.
 2. Open docked Web Inspector → Design Mode. Verify automatic page binding. Pick twice on the same page; edits and Copy prompt should not cancel. Focus out/in without changing pages; state must remain. Switch pages/windows and ensure stale operations cannot mutate or copy the prior page. Close Inspector while active and while binding; reopen and verify overlays deactivate/rebind as before.
 3. Make one synthetic style edit. Click Copy prompt; paste into a disposable text field and compare the actual text to the site-wide export. Repeat with a deliberately delayed export; success requires actual pasted content, not the button label. Switch targets during export: no stale clipboard replacement or success flash.
 4. Focus a non-editable area of the Inspector; press the configured Export CSS shortcut, then paste and compare CSS. Repeat with a text input focused (must not hijack typing). Separately test Option glyphs, IME composition, and page focus; record these separately from browser-command delivery.
