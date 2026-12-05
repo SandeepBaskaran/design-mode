@@ -204,3 +204,61 @@ test('mcp-cloud captures initialize, tools/list, and tools/call while scrubbing 
     else process.env.POSTHOG_PROJECT_TOKEN = prevToken;
   }
 });
+
+test('get_session_summary returns browserOnline:false without isError when offline and get_changes serves cached snapshot', async () => {
+  const f = loadMcpCloud();
+  const auth = f.load('lib/auth.ts');
+  await auth.storeToken('dm_offline_test', 't_offline_user');
+  const mcp = f.load('api/mcp.ts');
+  const inbox = f.load('api/extension/inbox.ts');
+
+  const callTool = async (name, args = {}) => {
+    const res = await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer dm_offline_test',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name, arguments: args },
+      }),
+    }));
+    return res.json();
+  };
+
+  // 1. Offline health check via get_session_summary fast-fails (<3s) and returns isError: undefined/false
+  const t0 = Date.now();
+  const summaryRes = await callTool('get_session_summary');
+  const elapsedMs = Date.now() - t0;
+  assert.ok(elapsedMs < 4000, `Expected fast offline response (<4000ms), got ${elapsedMs}ms`);
+  assert.equal(summaryRes.result.isError, undefined);
+  const summaryData = JSON.parse(summaryRes.result.content[0].text);
+  assert.equal(summaryData.extensionConnected, false);
+  assert.equal(summaryData.browserOnline, false);
+
+  // 2. When extension pushes a SESSION_UPDATE to /api/extension/inbox, offline get_changes serves the cached snapshot
+  await inbox.POST(new Request('https://relay.test/api/extension/inbox', {
+    method: 'POST',
+    headers: { authorization: 'Bearer dm_offline_test', 'content-type': 'application/json' },
+    body: JSON.stringify({
+      type: 'SESSION_UPDATE',
+      payload: {
+        pageUrl: 'https://example.com/pricing',
+        styleChanges: [{ id: 's-1', selector: '.hero', property: 'gap', newValue: '24px' }],
+        textChanges: [],
+        domChanges: [],
+        comments: [],
+      },
+    }),
+  }));
+
+  const changesRes = await callTool('get_changes');
+  assert.equal(changesRes.result.isError, undefined);
+  const changesData = JSON.parse(changesRes.result.content[0].text);
+  assert.equal(changesData.cached, true);
+  assert.equal(changesData.pageUrl, 'https://example.com/pricing');
+  assert.equal(changesData.styleChanges.length, 1);
+});

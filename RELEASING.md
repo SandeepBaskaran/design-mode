@@ -418,7 +418,15 @@ Secret names:
 ### Firefox / AMO
 
 1. Sign in at <https://addons.mozilla.org/developers/> and accept the
-   distribution agreement if that page asks for it.
+   distribution agreement if that page asks for it. Mozilla periodically
+   updates the **Firefox Add-on Distribution Agreement** and **Review
+   Policies and Rules**; until accepted in the browser at
+   <https://addons.mozilla.org/en-US/developers/addon/api/key/>, the AMO
+   v5 API rejects `web-ext sign` with `WebExtError: Upload failed:
+   Forbidden` even when `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` are valid.
+   Accepting the agreement on that page does not rotate your existing JWT
+   keys — simply click Accept and re-run the failed `Firefox Add-ons`
+   job in GitHub Actions.
 2. Open <https://addons.mozilla.org/developers/addon/api/key/> and
    generate credentials. The JWT secret is shown once. Generating a
    new pair revokes the previous pair. These credentials can submit

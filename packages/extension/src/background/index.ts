@@ -14,6 +14,8 @@ import { createCommentStore, COMMENT_STORE_ERROR, COMMENT_PAGE_ERROR } from './c
 import { createSessionStore } from './session-store';
 import type { OpenRouteResponse } from '@shared/messages';
 import { readPageComponentContexts } from '../content/page-component-context';
+import { parseSseFrame, planReconnect } from '../content/cloud-stream';
+import { buildCloudSessionSummary } from '../content/mcp-items';
 import { openPanel, setActionOpensPanel, createFirefoxDock } from '../platform/panel';
 import {
   detectLaunchCapabilities, supportedLaunchSurface,
@@ -57,6 +59,295 @@ function panelsForTab(tabId: number): number {
   let n = 0;
   for (const t of panelPorts.values()) if (t === tabId) n++;
   return n;
+}
+
+// Background-owned Cloud MCP SSE stream (Fix 4).
+// Keeping the `/api/extension/stream` connection in the extension service worker
+// rather than inside individual tab content scripts ensures:
+//   1. Page reloads (`Cmd+R`) and route navigations never drop the SSE stream.
+//   2. Multiple open tabs never race to `LPOP` from the same `inbound:{tenantId}` queue.
+//   3. Backgrounded tab renderer throttling does not stall incoming tool calls.
+let bgCloudSseAbort: AbortController | null = null;
+let bgCloudToken: string | null = null;
+let bgCloudBaseUrl: string | null = null;
+let bgCloudConnected = false;
+let bgCloudAgentConnected = false;
+let bgCloudLastActivityAt = 0;
+let bgCloudStartedAt = Date.now();
+
+function isBgCloudConnected(): boolean {
+  return bgCloudConnected && !!bgCloudSseAbort && !bgCloudSseAbort.signal.aborted && Date.now() - bgCloudLastActivityAt < 60_000;
+}
+
+function broadcastBgCloudStatus() {
+  const connected = isBgCloudConnected();
+  const agent = connected && bgCloudAgentConnected;
+  const tabIds = new Set<number>(panelPorts.values());
+  if (pinnedTabId != null) tabIds.add(pinnedTabId);
+  for (const tabId of tabIds) {
+    try {
+      browser.tabs.sendMessage(tabId, {
+        type: 'CLOUD_STREAM_STATUS',
+        connected,
+        agentConnected: agent,
+      }).catch(() => {});
+    } catch {}
+  }
+  try {
+    browser.runtime.sendMessage({ type: 'AGENT_PRESENCE_UPDATE', connected: agent }).catch(() => {});
+  } catch {}
+}
+
+function setBgCloudConnected(next: boolean) {
+  bgCloudLastActivityAt = next ? Date.now() : 0;
+  if (bgCloudConnected === next) return;
+  bgCloudConnected = next;
+  if (!next) bgCloudAgentConnected = false;
+  broadcastBgCloudStatus();
+}
+
+function setBgCloudAgentConnected(next: boolean) {
+  const effective = isBgCloudConnected() && next;
+  if (bgCloudAgentConnected === effective) return;
+  bgCloudAgentConnected = effective;
+  broadcastBgCloudStatus();
+}
+
+function stopBackgroundCloudStream() {
+  if (bgCloudSseAbort) {
+    try { bgCloudSseAbort.abort(); } catch {}
+    bgCloudSseAbort = null;
+  }
+  bgCloudToken = null;
+  bgCloudBaseUrl = null;
+  setBgCloudConnected(false);
+}
+
+function postToCloudInbox(msg: object, overrideUrl?: string | null, overrideToken?: string | null) {
+  const baseUrl = (overrideUrl || bgCloudBaseUrl || '').replace(/\/$/, '');
+  const token = overrideToken || bgCloudToken;
+  if (!baseUrl || !token) return;
+  void fetch(`${baseUrl}/api/extension/inbox`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+    body: JSON.stringify(msg),
+    keepalive: true,
+  }).catch(() => {});
+}
+
+async function resolveActiveCloudTargetTabId(): Promise<number | null> {
+  if (pinnedTabId != null && panelsForTab(pinnedTabId) > 0) return pinnedTabId;
+  for (const tabId of panelPorts.values()) return tabId;
+  if (pinnedTabId != null) return pinnedTabId;
+  try {
+    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    return tab?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function forwardCloudRelayToTab(msg: any): Promise<boolean> {
+  const deadline = Date.now() + 3_500;
+  while (Date.now() < deadline) {
+    const tabId = await resolveActiveCloudTargetTabId();
+    if (tabId == null) break;
+    try {
+      const tab = await browser.tabs.get(tabId);
+      if (tab.status === 'loading') {
+        await new Promise(r => setTimeout(r, 150));
+        continue;
+      }
+      const res = await browser.tabs.sendMessage(tabId, { type: 'CLOUD_RELAY_DISPATCH', msg }, { frameId: 0 });
+      if (res && res.ok) return true;
+      if (res && res.stale) {
+        await new Promise(r => setTimeout(r, 150));
+        continue;
+      }
+    } catch {
+      try {
+        await injectContentScript(tabId);
+        await browser.tabs.sendMessage(tabId, { type: 'ACTIVATE_DESIGN_MODE' }, { frameId: 0 });
+        const res = await browser.tabs.sendMessage(tabId, { type: 'CLOUD_RELAY_DISPATCH', msg }, { frameId: 0 });
+        if (res && res.ok) return true;
+      } catch {}
+    }
+    await new Promise(r => setTimeout(r, 200));
+  }
+  return false;
+}
+
+async function dispatchBackgroundRelayMessage(msg: any) {
+  if (!msg || typeof msg.type !== 'string') return;
+  if (msg.type === 'AGENT_PRESENCE') {
+    setBgCloudAgentConnected(!!msg.payload?.connected);
+    return;
+  }
+  if (msg.type === 'HELLO') {
+    if (msg.payload?.agentConnected) setBgCloudAgentConnected(true);
+    return;
+  }
+  const delivered = await forwardCloudRelayToTab(msg);
+  if (delivered || !msg.requestId) return;
+
+  // Fallback when the pinned tab is mid-navigation or on an unscriptable URL:
+  // answer CLOUD_GET_SESSION_SUMMARY directly from background state so health
+  // checks never time out while a page reloads.
+  if (msg.type === 'CLOUD_GET_SESSION_SUMMARY') {
+    const tabId = await resolveActiveCloudTargetTabId();
+    let pageUrl = pinnedTabUrl || 'about:blank';
+    let pageTitle = '';
+    if (tabId != null) {
+      try {
+        const tab = await browser.tabs.get(tabId);
+        pageUrl = tab.url || pageUrl;
+        pageTitle = tab.title || '';
+      } catch {}
+    }
+    postToCloudInbox({
+      type: 'RELAY_RESPONSE',
+      responseTo: msg.requestId,
+      payload: buildCloudSessionSummary({
+        pageUrl,
+        pageTitle,
+        startedAt: bgCloudStartedAt,
+        lastActivity: Date.now(),
+        totalStyleChanges: 0,
+        totalTextChanges: 0,
+        totalDomChanges: 0,
+        totalComments: 0,
+        pendingHandoff: null,
+      }),
+    });
+    return;
+  }
+  postToCloudInbox({
+    type: 'RELAY_RESPONSE',
+    responseTo: msg.requestId,
+    payload: { error: 'Active browser tab is reloading or unavailable. Try again in a moment.' },
+  });
+}
+
+async function runBackgroundCloudStream(token: string, baseUrl: string, controller: AbortController) {
+  let backoff = 1000;
+  const current = () => bgCloudSseAbort === controller && !controller.signal.aborted && panelPorts.size > 0;
+  while (current()) {
+    let reconnectRequested = false;
+    let openedAt = Date.now();
+    let helloReceived = false;
+    const attempt = new AbortController();
+    const abort = () => attempt.abort();
+    controller.signal.addEventListener('abort', abort, { once: true });
+    let idleTimer: ReturnType<typeof setTimeout>;
+    const armIdleTimer = (ms = 60_000) => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        if (current()) setBgCloudConnected(false);
+        attempt.abort();
+      }, ms);
+    };
+    armIdleTimer(bgCloudConnected ? 5_000 : 60_000);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const resp = await fetch(`${baseUrl}/api/extension/stream`, {
+        method: 'GET',
+        headers: { 'Authorization': `Bearer ${token}`, 'Accept': 'text/event-stream' },
+        signal: attempt.signal,
+      });
+      if (!current()) { void resp.body?.cancel().catch(() => {}); return; }
+      if (!resp.ok || !resp.body || resp.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
+        if (resp.status === 401) { setBgCloudConnected(false); return; }
+        throw new Error(`stream status ${resp.status}`);
+      }
+      openedAt = Date.now();
+      reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      while (current() && !attempt.signal.aborted) {
+        const { value, done } = await reader.read();
+        if (!current() || attempt.signal.aborted || done) break;
+        if (helloReceived) {
+          bgCloudLastActivityAt = Date.now();
+          armIdleTimer();
+        }
+        buf += decoder.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf('\n\n')) >= 0) {
+          const frame = parseSseFrame(buf.slice(0, idx));
+          buf = buf.slice(idx + 2);
+          if (frame.event === 'hello') {
+            let hello;
+            try { hello = JSON.parse(frame.data); } catch { continue; }
+            if (typeof hello?.version !== 'string' || !hello.version || hello.version.length > 64) continue;
+            helloReceived = true;
+            backoff = 1000;
+            setBgCloudConnected(true);
+            armIdleTimer();
+          } else if (helloReceived) {
+            if (frame.event === 'reconnect') reconnectRequested = true;
+            else if (frame.event === 'relay' && frame.data) {
+              try { void dispatchBackgroundRelayMessage(JSON.parse(frame.data)); } catch {}
+            }
+          }
+        }
+      }
+    } catch {
+      if (!current()) return;
+    } finally {
+      clearTimeout(idleTimer!);
+      controller.signal.removeEventListener('abort', abort);
+      attempt.abort();
+      void reader?.cancel().catch(() => {});
+      if (current() && (!reconnectRequested || Date.now() - openedAt < 5_000)) setBgCloudConnected(false);
+    }
+    if (!current()) return;
+    const plan = planReconnect({ reconnectRequested, streamOpenMs: Date.now() - openedAt, backoffMs: backoff });
+    backoff = plan.backoffMs;
+    if (plan.delayMs > 0) await new Promise<void>(resolve => {
+      const finish = () => { clearTimeout(timer); controller.signal.removeEventListener('abort', finish); resolve(); };
+      const timer = setTimeout(finish, plan.delayMs);
+      controller.signal.addEventListener('abort', finish, { once: true });
+    });
+  }
+}
+
+async function syncBackgroundCloudStreamFromStorage(forceRestart = false) {
+  if (IS_SAFARI) return;
+  if (panelPorts.size === 0) {
+    stopBackgroundCloudStream();
+    return;
+  }
+  try {
+    const conf = await browser.storage.local.get(['dm-mcp-mode', 'dm-mcp-cloud-token', 'dm-mcp-cloud-url', 'dm-mcp-auto-connect']);
+    if (panelPorts.size === 0) { stopBackgroundCloudStream(); return; }
+    const mode = (conf['dm-mcp-mode'] as 'local' | 'cloud' | 'self-hosted' | undefined) || 'cloud';
+    if (mode === 'local' || (!forceRestart && conf['dm-mcp-auto-connect'] === false && !bgCloudSseAbort)) {
+      stopBackgroundCloudStream();
+      return;
+    }
+    const token = typeof conf['dm-mcp-cloud-token'] === 'string' ? conf['dm-mcp-cloud-token'] : '';
+    const rawUrl = typeof conf['dm-mcp-cloud-url'] === 'string' && conf['dm-mcp-cloud-url']
+      ? conf['dm-mcp-cloud-url']
+      : (mode === 'cloud' ? 'https://mcp.designmode.app' : '');
+    const baseUrl = rawUrl.replace(/\/$/, '');
+    if (!token || !baseUrl) {
+      stopBackgroundCloudStream();
+      return;
+    }
+    if (!forceRestart && bgCloudSseAbort && !bgCloudSseAbort.signal.aborted && bgCloudToken === token && bgCloudBaseUrl === baseUrl) {
+      broadcastBgCloudStatus();
+      return;
+    }
+    stopBackgroundCloudStream();
+    bgCloudToken = token;
+    bgCloudBaseUrl = baseUrl;
+    bgCloudStartedAt = Date.now();
+    const controller = new AbortController();
+    bgCloudSseAbort = controller;
+    void runBackgroundCloudStream(token, baseUrl, controller);
+  } catch {
+    stopBackgroundCloudStream();
+  }
 }
 
 // Tabs mid-swap between surfaces (side panel ⇄ floating window). While a tab
@@ -198,6 +489,7 @@ browser.runtime.onConnect.addListener((port) => {
     panelSurfaces.set(port, panelSurface);
     transitioningTabs.delete(tabId); // a surface re-bound — swap complete
     pinnedTabId = tabId; pinnedTabUrl = tabUrl; // legacy fallback for forward routing
+    void syncBackgroundCloudStreamFromStorage();
 
     if (!isScriptableUrl(tabUrl)) {
       try { port.postMessage({ type: 'INIT_STATE', enabled: false, connected: false, pinnedUrl: tabUrl, tabId, pageUnavailable: true }); } catch {}
@@ -250,7 +542,17 @@ browser.runtime.onConnect.addListener((port) => {
       pinnedTabId = remaining.length ? remaining[remaining.length - 1] : null;
       if (pinnedTabId == null) pinnedTabUrl = null;
     }
+    if (panelPorts.size === 0 && transitioningTabs.size === 0) {
+      stopBackgroundCloudStream();
+    }
   });
+});
+
+browser.storage.onChanged.addListener((changes, area) => {
+  if (IS_SAFARI || area !== 'local') return;
+  if (changes['dm-mcp-mode'] || changes['dm-mcp-cloud-token'] || changes['dm-mcp-cloud-url'] || changes['dm-mcp-auto-connect']) {
+    void syncBackgroundCloudStreamFromStorage(true);
+  }
 });
 
 // `_execute_action` in manifest `commands` invokes `browser.action.onClicked` natively.
@@ -276,6 +578,19 @@ async function forwardToPinnedTab(message: any, sendResponse: (response?: any) =
     const response = await browser.tabs.sendMessage(tabId, message);
     sendResponse(response);
   } catch (err) {
+    const raw = String((err as any)?.message || err);
+    if (!IS_SAFARI && /receiving end does not exist|could not establish connection|message port closed/i.test(raw) && typeof browser.scripting?.executeScript === 'function') {
+      try {
+        await injectContentScript(tabId);
+        await browser.tabs.sendMessage(tabId, { type: 'ACTIVATE_DESIGN_MODE' }).catch(() => {});
+        const retryResponse = await browser.tabs.sendMessage(tabId, message);
+        sendResponse(retryResponse);
+        return;
+      } catch (retryErr) {
+        sendResponse({ error: String(retryErr) });
+        return;
+      }
+    }
     sendResponse({ error: String(err) });
   }
 }
@@ -488,7 +803,7 @@ function dispatchPanelMessage(msg: any, sender: chrome.runtime.MessageSender, se
   }
 
   if (msg.type === 'SP_APPLY_STYLE') {
-    forwardToPinnedTab({ type: 'APPLY_STYLE', property: msg.property, value: msg.value, state: msg.state }, sendResponse);
+    forwardToPinnedTab({ type: 'APPLY_STYLE', property: msg.property, value: msg.value, state: msg.state, elementId: msg.elementId, selector: msg.selector }, sendResponse);
     return true;
   }
   if (msg.type === 'SP_FORCE_STATE') {
@@ -522,7 +837,7 @@ function dispatchPanelMessage(msg: any, sender: chrome.runtime.MessageSender, se
     return true;
   }
   if (msg.type === 'SP_DOM_ACTION') {
-    forwardToPinnedTab({ type: 'DOM_ACTION', action: msg.action, elementId: msg.elementId, elementIds: msg.elementIds }, sendResponse);
+    forwardToPinnedTab({ type: 'DOM_ACTION', action: msg.action, elementId: msg.elementId, elementIds: msg.elementIds, selector: msg.selector }, sendResponse);
     return true;
   }
   if (msg.type === 'SP_SELECT_ELEMENT') {
@@ -549,7 +864,7 @@ function dispatchPanelMessage(msg: any, sender: chrome.runtime.MessageSender, se
     forwardToPinnedTab({ type: 'DESELECT' }, sendResponse);
     return true;
   }
-  if (msg.type === 'SP_SET_TEXT') { forwardToPinnedTab({ type: 'SET_TEXT', text: msg.text }, sendResponse); return true; }
+  if (msg.type === 'SP_SET_TEXT') { forwardToPinnedTab({ type: 'SET_TEXT', text: msg.text, elementId: msg.elementId, selector: msg.selector }, sendResponse); return true; }
   if (msg.type === 'SP_SET_HTML') {
     forwardToPinnedTab({ type: 'SET_HTML', elementId: msg.elementId, html: msg.html }, sendResponse);
     return true;
@@ -652,7 +967,31 @@ function dispatchPanelMessage(msg: any, sender: chrome.runtime.MessageSender, se
       .catch((err: any) => sendResponse({ ok: false, error: err?.message || 'Network error' }));
     return true;
   }
+  if (msg.type === 'DM_CLOUD_STREAM_ENSURE') {
+    if (sender.id !== browser.runtime.id || sender.tab?.id == null) {
+      sendResponse({ ok: false });
+      return true;
+    }
+    syncBackgroundCloudStreamFromStorage().then(() => {
+      sendResponse({
+        ok: true,
+        connected: isBgCloudConnected(),
+        agentConnected: isBgCloudConnected() && bgCloudAgentConnected,
+      });
+    }).catch(() => sendResponse({ ok: false, connected: false, agentConnected: false }));
+    return true;
+  }
+  if (msg.type === 'DM_CLOUD_INBOX_POST') {
+    if (sender.id !== browser.runtime.id || sender.tab?.id == null || !msg.msg || typeof msg.msg !== 'object') {
+      sendResponse({ ok: false });
+      return true;
+    }
+    postToCloudInbox(msg.msg, msg.cloudUrl, msg.cloudToken);
+    sendResponse({ ok: true });
+    return true;
+  }
   if (msg.type === 'SP_RECONFIGURE_TRANSPORT') {
+    void syncBackgroundCloudStreamFromStorage(true);
     forwardToPinnedTab({ type: 'RECONFIGURE_TRANSPORT' }, sendResponse);
     return true;
   }
@@ -721,7 +1060,29 @@ function dispatchPanelMessage(msg: any, sender: chrome.runtime.MessageSender, se
     ready.then(() => sendResponse({ ok: true }));
     return true;
   }
-  if (msg.type === 'SP_GET_MCP_STATUS') { forwardToPinnedTab({ type: 'GET_MCP_STATUS', reping: msg.reping === true }, sendResponse); return true; }
+  if (msg.type === 'SP_GET_MCP_STATUS') {
+    if (!IS_SAFARI) {
+      browser.storage.local.get(['dm-mcp-mode']).then((saved) => {
+        const mode = (saved['dm-mcp-mode'] as string | undefined) || 'cloud';
+        if (mode !== 'local') {
+          if (!bgCloudSseAbort && panelPorts.size > 0) void syncBackgroundCloudStreamFromStorage();
+          const connected = isBgCloudConnected();
+          const agent = connected && bgCloudAgentConnected;
+          sendResponse({
+            connected,
+            serverRunning: connected,
+            agentConnected: agent,
+            mcpState: !connected ? 'offline' : agent ? 'connected' : 'running',
+          });
+          return;
+        }
+        forwardToPinnedTab({ type: 'GET_MCP_STATUS', reping: msg.reping === true }, sendResponse);
+      }).catch(() => forwardToPinnedTab({ type: 'GET_MCP_STATUS', reping: msg.reping === true }, sendResponse));
+      return true;
+    }
+    forwardToPinnedTab({ type: 'GET_MCP_STATUS', reping: msg.reping === true }, sendResponse);
+    return true;
+  }
   if (msg.type === 'SP_GET_DESIGN_TOKENS') { forwardToPinnedTab({ type: 'GET_DESIGN_TOKENS' }, sendResponse); return true; }
   if (msg.type === 'SP_GET_COMPUTED_CSS') { forwardToPinnedTab({ type: 'GET_COMPUTED_CSS', elementId: msg.elementId }, sendResponse); return true; }
   if (msg.type === 'SP_PREVIEW_ORIGINAL') { forwardToPinnedTab({ type: 'PREVIEW_ORIGINAL' }, sendResponse); return true; }

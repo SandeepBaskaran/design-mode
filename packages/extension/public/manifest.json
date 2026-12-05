@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Design Mode",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "Visual DOM editor for browsers — edit styles, add comments, and send changes to coding agents via MCP",
   "permissions": [
     "activeTab",
@@ -18,13 +18,19 @@
   },
   "background": {
     "service_worker": "background.js",
-    "scripts": ["background.js"],
+    "scripts": [
+      "background.js"
+    ],
     "type": "module"
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
-      "js": ["content.js"],
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ],
@@ -55,8 +61,12 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["icons/icon48.png"],
-      "matches": ["<all_urls>"]
+      "resources": [
+        "icons/icon48.png"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
     }
   ],
   "browser_specific_settings": {
@@ -64,8 +74,12 @@
       "id": "sandeepbaskaran98@gmail.com",
       "strict_min_version": "140.0",
       "data_collection_permissions": {
-        "required": ["locationInfo"],
-        "optional": ["technicalAndInteraction"]
+        "required": [
+          "locationInfo"
+        ],
+        "optional": [
+          "technicalAndInteraction"
+        ]
       }
     }
   },

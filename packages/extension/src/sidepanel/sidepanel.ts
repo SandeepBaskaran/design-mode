@@ -118,6 +118,7 @@ import {
 /* ── Types ── */
 interface ElementInfo extends Pick<SharedElementInfo, 'rect' | 'childGap'> {
   id: string; tagName: string; className: string;
+  selector?: string;
   computedStyles: Record<string, string>;
   // camelCase prop → the token it's authored from (var name + the scope
   // this element resolves it through).
@@ -1623,7 +1624,7 @@ async function applyStyle(property: string, value: string, preserveEffectSlots =
   if (motionMatch) {
     const state = MOTION_TRIGGER_STATE[motionMatch[1]];
     if (state) {
-      const res = await operation.wait(send({ type: 'SP_APPLY_STYLE', property: motionMatch[2], value, state, analyticsSection: 'motion', analyticsMotionTrigger: motionMatch[1] }, operation));
+      const res = await operation.wait(send({ type: 'SP_APPLY_STYLE', property: motionMatch[2], value, state, elementId: info?.id, selector: info?.selector, analyticsSection: 'motion', analyticsMotionTrigger: motionMatch[1] }, operation));
       if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; render();
     }
     return;
@@ -1817,8 +1818,8 @@ async function applyStyle(property: string, value: string, preserveEffectSlots =
   // Keep single-property edits on the selection-aware path. Content owns
   // each target's hidden metadata and records CSS + metadata as one gesture.
   const res = await operation.wait(send(preserveEffectSlots
-    ? { type: 'SP_APPLY_STYLES', changes: withHiddenEffects([{ property, value }], true) }
-    : { type: 'SP_APPLY_STYLE', property, value }, operation));
+    ? { type: 'SP_APPLY_STYLES', changes: withHiddenEffects([{ property, value }], true), elementId: info?.id, selector: info?.selector }
+    : { type: 'SP_APPLY_STYLE', property, value, elementId: info?.id, selector: info?.selector }, operation));
   if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; render();
 }
 
@@ -1833,7 +1834,7 @@ async function applyStylesBatch(changes: Array<{ property: string; value: string
   operation.assertCurrent();
   if (changes.length === 0) return;
   changes = withHiddenEffects(changes, false, removedEffect);
-  const res = await operation.wait(send({ type: 'SP_APPLY_STYLES', changes, groupLabel }, operation));
+  const res = await operation.wait(send({ type: 'SP_APPLY_STYLES', changes, groupLabel, elementId: info?.id, selector: info?.selector }, operation));
   if (res.info) info = res.info;
   if (res.styleChanges) styleChanges = res.styleChanges;
   if (res.textChanges) textChanges = res.textChanges;
@@ -2109,11 +2110,11 @@ function applyStrokePosition(pos: StrokePos) {
   render();
 }
 async function applyText(text: string, operation = beginInspectorOperation()) {
-  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SET_TEXT', text }, operation)); if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; if (res.undoCount != null) undoCount = res.undoCount; if (res.redoCount != null) redoCount = res.redoCount; render(); }
+  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SET_TEXT', text, elementId: info?.id, selector: info?.selector }, operation)); if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; if (res.undoCount != null) undoCount = res.undoCount; if (res.redoCount != null) redoCount = res.redoCount; render(); }
 async function applyHtml(elementId: string, html: string, operation = beginInspectorOperation()) {
-  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SET_HTML', elementId, html }, operation)); if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; if (res.undoCount != null) undoCount = res.undoCount; if (res.redoCount != null) redoCount = res.redoCount; render(); }
+  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SET_HTML', elementId, selector: info?.id === elementId ? info?.selector : undefined, html }, operation)); if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; if (res.undoCount != null) undoCount = res.undoCount; if (res.redoCount != null) redoCount = res.redoCount; render(); }
 async function applyAttribute(elementId: string, attributeName: string, value: string, operation = beginInspectorOperation()) {
-  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SET_ATTRIBUTE', elementId, attributeName, value }, operation)); if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.undoCount != null) undoCount = res.undoCount; if (res.redoCount != null) redoCount = res.redoCount; render(); }
+  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SET_ATTRIBUTE', elementId, selector: info?.id === elementId ? info?.selector : undefined, attributeName, value }, operation)); if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.undoCount != null) undoCount = res.undoCount; if (res.redoCount != null) redoCount = res.redoCount; render(); }
 async function domAction(action: string, operation = beginInspectorOperation()) {
   operation.assertCurrent();
   if (action === 'duplicate' && multiSelectIds.length >= 2) {
@@ -2126,7 +2127,7 @@ async function domAction(action: string, operation = beginInspectorOperation()) 
     return;
   }
   const elementIds = action === 'delete' && multiSelectIds.length > 0 ? [...multiSelectIds] : undefined;
-  const res = await operation.wait(send({ type: 'SP_DOM_ACTION', action, elementIds }, operation));
+  const res = await operation.wait(send({ type: 'SP_DOM_ACTION', action, elementId: info?.id, selector: info?.selector, elementIds }, operation));
   if (res.info) info = res.info;
   else if (action === 'delete' || action === 'cut') info = null;
   if (action === 'delete' && elementIds) {
@@ -2547,6 +2548,28 @@ async function revertGroup(groupKey: string, operation = beginInspectorOperation
   await operation.wait(refreshState(operation));
 }
 
+async function copyTextWithFallback(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch (err) {
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof document.execCommand === 'function') {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        if (ok) return;
+      } catch {}
+    }
+    throw err;
+  }
+}
+
 async function copyPrompt(operation = beginInspectorOperation()) {
   operation.assertCurrent();
   const copyContext = { change_count_bucket: changeCountBucket(siteChangeCount()), page_scheme: pageSchemeFromUrl(boundPageUrl) };
@@ -2566,11 +2589,26 @@ async function copyPrompt(operation = beginInspectorOperation()) {
     }
   } else {
     try { await operation.wait(navigator.clipboard.writeText(text)); }
-    catch (err) {
-      operation.assertCurrent();
-      trackFeature({ feature: 'copy_prompt', outcome: 'clipboard_failed', reason: 'rejected', error_code: 'clipboard_denied', ...copyContext });
-      showCaptureToast('error', 'Could not copy prompt');
-      return;
+    catch {
+      let fallbackOk = false;
+      if (typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof document.execCommand === 'function') {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+          document.body.appendChild(ta);
+          ta.select();
+          fallbackOk = document.execCommand('copy');
+          ta.remove();
+        } catch {}
+      }
+      if (!fallbackOk) {
+        operation.assertCurrent();
+        trackFeature({ feature: 'copy_prompt', outcome: 'clipboard_failed', reason: 'rejected', error_code: 'clipboard_denied', ...copyContext });
+        showCaptureToast('error', 'Could not copy prompt');
+        return;
+      }
     }
   }
   trackFeature({ feature: 'copy_prompt', outcome: 'clipboard_completed', ...copyContext });
@@ -7721,6 +7759,29 @@ function renderStickyBottom(): string {
 // has attached yet.
 // Builds the "finish setup" dialog from live panel state. Content lives in
 // send-setup.ts so it can be tested without a DOM.
+async function autoRegisterCloudTokenForSetup() {
+  if (mcpMode !== 'cloud' || mcpCloudToken || mcpCloudRegistering || !mcpCloudUrl) return;
+  mcpCloudRegistering = true;
+  render();
+  try {
+    const r = await send({ type: 'SP_MCP_REGISTER_TOKEN', cloudUrl: mcpCloudUrl });
+    if (!r?.ok || !r.token) return;
+    mcpCloudToken = r.token;
+    mcpCloudTenantId = r.tenantId || '';
+    browser.storage?.local?.set?.({
+      'dm-mcp-cloud-token': mcpCloudToken,
+      'dm-mcp-cloud-tenant': mcpCloudTenantId,
+      'dm-mcp-cloud-url': mcpCloudUrl,
+      'dm-mcp-mode': mcpMode,
+    });
+    await send({ type: 'SP_RECONFIGURE_TRANSPORT' });
+    await refreshMcpStatus(true);
+  } catch { /* user can still click Connect to Cloud manually */ }
+  finally {
+    mcpCloudRegistering = false;
+    render();
+  }
+}
 function sendSetupModel(): SendSetupModel {
   const base = (mcpCloudUrl || '').replace(/\/$/, '');
   const cloudConfig = (token: string) => JSON.stringify({ mcpServers: { 'design-mode': { type: 'http', url: base + '/mcp', headers: { Authorization: 'Bearer ' + token } } } }, null, 2);
@@ -7766,9 +7827,10 @@ async function probeSendSetup(manual = false) {
   sendSetupBusy = true;
   if (manual) { sendSetupChecking = true; render(); }
   try {
-    // The local bridge gives up reconnecting after a few tries, so a server
-    // the user just started is only noticed if we ask the tab to reconnect.
-    if (mcpMode === 'local' && mcpState === 'offline' && (manual || ++sendSetupPolls % 2 === 0)) {
+    // Reconnect when any configured transport is offline so a newly started
+    // local server or dropped Cloud/self-hosted SSE stream recovers automatically.
+    const canReconnect = mcpMode === 'local' || !!mcpCloudToken;
+    if (canReconnect && mcpState === 'offline' && (manual || ++sendSetupPolls % 2 === 0)) {
       await send({ type: 'SP_RECONFIGURE_TRANSPORT' });
     }
     await refreshMcpStatus(true);
@@ -7803,6 +7865,9 @@ function openSendSetup() {
     sendSetupOpenedAt = Date.now();
     sendSetupResolved = false;
     trackSetupPopup('shown', { page_scheme: pageSchemeFromUrl(boundPageUrl) });
+    if (typeof autoRegisterCloudTokenForSetup === 'function') {
+      void autoRegisterCloudTokenForSetup();
+    }
   }
   sendSetupOpen = true;
   sendSetupPolls = 0;
@@ -10964,13 +11029,20 @@ function positionTokenPopovers(): void {
 // message when actually crossing the boundary.
 function reconcileInspectWithComment() {
   const composerOpen = commentMode;
+  const canReachPage = !pageUnavailable && !pageNavigating && !fileAccessBlocked && !pageSealed;
   if (composerOpen && !inspectSuspendedForComment) {
     inspectSuspendedForComment = true;
     inspectWasOnBeforeComment = inspecting;
-    if (inspecting) { inspecting = false; void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: false })); }
+    if (inspecting) {
+      inspecting = false;
+      if (canReachPage) void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: false }));
+    }
   } else if (!composerOpen && inspectSuspendedForComment) {
     inspectSuspendedForComment = false;
-    if (inspectWasOnBeforeComment) { inspecting = true; void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: true })); }
+    if (inspectWasOnBeforeComment) {
+      inspecting = true;
+      if (canReachPage) void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: true }));
+    }
   }
 }
 
@@ -11308,7 +11380,7 @@ function setupDelegation() {
         case 'select-parent': runInspectorAction(selectParent(operation)); break;
         case 'select-child': runInspectorAction(selectChild(operation)); break;
         case 'toggle-inspect': {
-          if (commentMode) break;
+          if (commentMode || pageUnavailable || pageNavigating || fileAccessBlocked || pageSealed) break;
           void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: !inspecting }, operation).then(res => {
             if (typeof res.inspecting !== 'boolean') return;
             inspecting = res.inspecting;
@@ -11352,7 +11424,7 @@ function setupDelegation() {
         case 'send-setup-copy': {
           const text = actionBtn.getAttribute('data-dm-payload') || '';
           if (!text) break;
-          navigator.clipboard.writeText(text).then(
+          copyTextWithFallback(text).then(
             () => showCaptureToast('success', 'Copied — paste it where the steps say'),
             () => showCaptureToast('error', 'Copy failed — select the text and copy it'),
           );
@@ -11659,7 +11731,7 @@ function setupDelegation() {
           break;
         }
         case 'mcp-cloud-copy-token':
-          navigator.clipboard.writeText(mcpCloudToken).then(() =>
+          copyTextWithFallback(mcpCloudToken).then(() =>
             showCaptureToast('success', 'Token copied.')
           ).catch(() => showCaptureToast('error', 'Clipboard blocked.'));
           break;
@@ -11671,7 +11743,7 @@ function setupDelegation() {
           const decoded = payload.replace(/&(?:amp|quot|lt|gt);/g, (entity) => (
             { '&amp;': '&', '&quot;': '"', '&lt;': '<', '&gt;': '>' }[entity] || entity
           ));
-          navigator.clipboard.writeText(decoded).then(() =>
+          copyTextWithFallback(decoded).then(() =>
             showCaptureToast('success', 'MCP config copied.')
           ).catch(() => showCaptureToast('error', 'Clipboard blocked.'));
           break;

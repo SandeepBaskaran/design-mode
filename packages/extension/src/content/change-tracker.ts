@@ -1784,6 +1784,21 @@ export interface ConnectOpts {
   port?: number;
   cloudUrl?: string;
   cloudToken?: string;
+  useBackgroundRelay?: boolean;
+}
+
+export function receiveCloudRelayMessage(msg: any) {
+  dispatchIncoming(msg);
+}
+
+export function applyCloudStreamStatus(status: { connected?: boolean; agentConnected?: boolean }) {
+  if (typeof status.connected === 'boolean') {
+    cloudLastActivityAt = status.connected ? Date.now() : 0;
+    cloudStreamConnected = status.connected;
+  }
+  if (typeof status.agentConnected === 'boolean') {
+    setAgentConnected(status.connected !== false && status.agentConnected);
+  }
 }
 
 export function connectToServer(opts: ConnectOpts | number = {}) {
@@ -1807,10 +1822,28 @@ export function connectToServer(opts: ConnectOpts | number = {}) {
   }
 
   // Cloud / self-hosted — open the SSE stream and run a forever loop that
-  // reconnects with backoff on disconnect.
+  // reconnects with backoff on disconnect (or delegate to the background
+  // service worker when `useBackgroundRelay` is enabled so reloads and
+  // route navigations never drop the SSE stream).
   cloudToken = o.cloudToken || null;
   cloudBaseUrl = (o.cloudUrl || '').replace(/\/$/, '') || null;
+  useBackgroundCloudRelay = !!o.useBackgroundRelay;
   if (!cloudToken || !cloudBaseUrl) return;
+  if (useBackgroundCloudRelay) {
+    try {
+      browser.runtime.sendMessage({
+        type: 'DM_CLOUD_STREAM_ENSURE',
+        mode: transportMode,
+        cloudUrl: cloudBaseUrl,
+        cloudToken,
+      }).then((res: any) => {
+        if (res && typeof res.connected === 'boolean') {
+          applyCloudStreamStatus({ connected: res.connected, agentConnected: !!res.agentConnected });
+        }
+      }).catch(() => {});
+    } catch {}
+    return;
+  }
   void runCloudStream();
 }
 
@@ -1891,6 +1924,8 @@ function setCloudStreamConnected(next: boolean) {
   cloudStreamConnected = next;
   setAgentConnected(next && agentConnected);
 }
+
+let useBackgroundCloudRelay = false;
 
 async function runCloudStream() {
   let backoff = 1000;
@@ -1998,6 +2033,17 @@ function transportSend(msg: object) {
     return;
   }
   if (!cloudToken || !cloudBaseUrl) return;
+  if (useBackgroundCloudRelay) {
+    try {
+      browser.runtime.sendMessage({
+        type: 'DM_CLOUD_INBOX_POST',
+        cloudUrl: cloudBaseUrl,
+        cloudToken,
+        msg,
+      }).catch(() => {});
+      return;
+    } catch {}
+  }
   void fetch(`${cloudBaseUrl}/api/extension/inbox`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${cloudToken}` },
@@ -2022,6 +2068,7 @@ export function sendRelayResponse(responseTo: string, payload: any) {
 
 export function isConnected() {
   if (transportMode === 'local') return ws?.readyState === WebSocket.OPEN;
+  if (useBackgroundCloudRelay) return cloudStreamConnected && Date.now() - cloudLastActivityAt < 60_000;
   return cloudStreamConnected && !!sseAbort && !sseAbort.signal.aborted && Date.now() - cloudLastActivityAt < 60_000;
 }
 
@@ -2140,6 +2187,7 @@ export function disconnectFromServer(opts?: { preserveSession?: boolean }) {
   if (!opts?.preserveSession) requestStopFeedback();
   dropLocalSocket();
   if (sseAbort) { try { sseAbort.abort(); } catch {} sseAbort = null; }
+  useBackgroundCloudRelay = false;
   setCloudStreamConnected(false);
   setAgentConnected(false);
 }

@@ -19,6 +19,17 @@ export type Release = {
 
 export const releases: Release[] = [
   {
+    version: "3.3.1",
+    date: "2026-12-05",
+    headline: "Resilient Cloud MCP background streaming, instant offline snapshots, and smoother agent setup.",
+    highlights: [
+      "Cloud MCP now streams through the extension background service worker on Chrome and Firefox, keeping your agent connection alive across page reloads and route changes.",
+      "Agent health checks via get_session_summary return instant online/offline status without timing out, and get_changes serves the latest cached snapshot even if you close or refresh the tab.",
+      "Opening Send to Agent setup in Cloud mode automatically provisions your device token and reconnects when your coding agent initializes or lists tools.",
+      "Improved editing resilience on dynamic SPAs: automatic content-script reconnection, selector fallback when a framework re-render strips element IDs, undo/redo support for Move Up/Down, and a clipboard fallback for Copy as prompt.",
+    ],
+  },
+  {
     version: "3.3.0",
     date: "2026-12-03",
     headline: "One-click inline design tokens, Figma-aligned shortcuts with hover keycaps, and selective MCP cleanup.",

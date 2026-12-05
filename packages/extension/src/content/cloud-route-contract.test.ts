@@ -12,7 +12,11 @@ function harness(reply: object = { ok: true }) {
   let mutations = 0;
   let handler: (message: any) => void;
   const context: any = {
-    URL, randomBytes: () => ({ toString: () => 'synthetic' }), TOOL_TIMEOUT_MS: 100,
+    URL, randomBytes: () => ({ toString: () => 'synthetic' }), TOOL_TIMEOUT_MS: 100, OFFLINE_GRACE_MS: 100,
+    getExtensionPresence: async () => true,
+    saveTenantSnapshot: async () => {},
+    getTenantSnapshot: async () => null,
+    clearTenantSnapshot: async () => {},
     publishInbound: async (_tenant: string, message: any) => { sent.push(message); },
     awaitResponse: async () => ({ payload: reply }),
     setUnhandledMessageHandler: (callback: typeof handler) => { handler = callback; },

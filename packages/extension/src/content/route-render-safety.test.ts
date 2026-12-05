@@ -211,6 +211,12 @@ test('pending routes reject panel and cloud edits before any DOM access', async 
     assert.equal(response.ok, false);
     assert.match(response.error, /Route rendering/);
   }
+  // Non-mutating inspector toggle/hover messages are allowed while route rendering is pending
+  let inspectRes: any;
+  h.context.isInspectActive = () => false;
+  h.context.onElementSelected = () => {};
+  h.context.handleContentMessage({ type: 'SET_INSPECT', on: false }, null, (r: any) => { inspectRes = r; });
+  assert.equal(inspectRes?.inspecting, false);
   let cloud: any;
   h.context.sendRelayResponse = (_id: string, response: any) => { cloud = response; };
   h.context.dispatchCloudMessage({ type: 'CLOUD_APPLY_CHANGES', requestId: 'synthetic', payload: {} });

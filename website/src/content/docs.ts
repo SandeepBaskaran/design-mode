@@ -110,7 +110,7 @@ export const docs: DocPage[] = [
     ],
     dateModified: "2026-12-03",
     intro:
-      "Start with the copyable setup prompt at https://designmode.app/mcp, or configure your client below. Examples match the 3.3.0 setup guides (reviewed 3 December 2026). MCP support, policy and reload behaviour vary by client version.",
+      "Start with the copyable setup prompt at https://designmode.app/mcp, or configure your client below. Examples match the 3.3.1 setup guides (reviewed 3 December 2026). MCP support, policy and reload behaviour vary by client version.",
     sections: [
       {
         heading: "1. Cloud — the default",
