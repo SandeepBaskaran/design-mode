@@ -200,7 +200,10 @@ When configured with `POSTHOG_PROJECT_TOKEN`, the Cloud MCP relay (`packages/mcp
 and, by explicit opt-in only, the Local MCP server (`packages/mcp-local`) send
 bounded MCP protocol telemetry (`$mcp_initialize`, `$mcp_tools_list`, and
 `$mcp_tool_call`, including tool name, latency in milliseconds, success/error
-status, and anonymous `distinct_id`: `tenantId` on Cloud or a random process
+status, client/model identifier when supplied by the MCP client or agent,
+structural tool-intent summary — either the agent's brief `context` string or an
+inferred description derived only from tool name, non-sensitive enum flags, and
+item counts — and anonymous `distinct_id`: `tenantId` on Cloud or a random process
 UUID on Local) to PostHog (`https://us.i.posthog.com`, project `629592`).
 Tool parameters, tool response payloads, raw exception/error messages, page
 URLs, selectors, CSS/DOM/text edits, comments, screenshots, and bearer tokens

@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { PostHog } from '@posthog/mcp';
 import { z } from 'zod';
-import { instrumentLocalServer } from './analytics.js';
+import { instrumentLocalServer, MCP_SERVER_INSTRUCTIONS } from './analytics.js';
 import { executeLocalTool, type ToolDispatch } from './tools.js';
 
 export interface CreateMcpServerOptions {
@@ -13,7 +13,10 @@ export function createMcpServer(
   dispatch: ToolDispatch = executeLocalTool,
   options?: CreateMcpServerOptions,
 ): McpServer {
-  const server = new McpServer({ name: 'design-mode', version: '3.3.1' });
+  const server = new McpServer(
+    { name: 'design-mode', version: '3.3.1' },
+    { instructions: MCP_SERVER_INSTRUCTIONS },
+  );
   instrumentLocalServer(server, options?.posthog, options?.logger);
 
   server.tool(

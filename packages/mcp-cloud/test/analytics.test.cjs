@@ -262,3 +262,118 @@ test('get_session_summary returns browserOnline:false without isError when offli
   assert.equal(changesData.pageUrl, 'https://example.com/pricing');
   assert.equal(changesData.styleChanges.length, 1);
 });
+
+test('mcp-cloud infers structural intent when context is omitted, resolves fallback _meta model, and preserves cached clientInfo', async () => {
+  const prevToken = process.env.POSTHOG_PROJECT_TOKEN;
+  const prevFetch = globalThis.fetch;
+  process.env.POSTHOG_PROJECT_TOKEN = 'phc_test_cloud_token_123456';
+  const capturedBatches = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith('https://us.i.posthog.com')) {
+      const body = decodeBody(init?.body);
+      capturedBatches.push(body);
+      const results = {};
+      for (const item of body.batch || []) {
+        if (item?.uuid) results[item.uuid] = { result: 'ok' };
+      }
+      return new Response(JSON.stringify({ results }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected fetch to ${url}`);
+  };
+  try {
+    const f = loadMcpCloud();
+    const auth = f.load('lib/auth.ts');
+    await auth.storeToken('dm_intent_test', 't_intent_user');
+    const mcp = f.load('api/mcp.ts');
+
+    const initRes = await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer dm_intent_test',
+        'content-type': 'application/json',
+        'mcp-session-id': 'sess-cursor-1',
+        'user-agent': 'Cursor/3.32.4 (darwin arm64)',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-11-25',
+          clientInfo: { name: 'cursor', version: '3.32.4' },
+        },
+      }),
+    }));
+    const initJson = await initRes.json();
+    assert.match(initJson.result.instructions || '', /context/i);
+    assert.match(initJson.result.instructions || '', /llm_model/i);
+
+    await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer dm_intent_test',
+        'content-type': 'application/json',
+        'mcp-session-id': 'sess-cursor-1',
+        'user-agent': 'Cursor/3.32.4 (darwin arm64)',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'get_session_summary',
+          arguments: {},
+          _meta: { 'gen_ai.request.model': 'claude-sonnet-4-6' },
+        },
+      }),
+    }));
+
+    await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer dm_intent_test',
+        'content-type': 'application/json',
+        'mcp-session-id': 'sess-cursor-1',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'get_screenshot',
+          arguments: { selector: '#top-secret-selector', llm_model: 'gpt-5.2' },
+          _meta: { 'gen_ai.request.model': 'ignored-when-self-reported' },
+        },
+      }),
+    }));
+
+    const events = capturedBatches.flatMap(b => Array.isArray(b.batch) ? b.batch : [b]);
+    const toolCalls = events.filter(e => e.event === '$mcp_tool_call');
+    assert.equal(toolCalls.length, 2);
+
+    const summaryEvent = toolCalls.find(e => e.properties.$mcp_tool_name === 'get_session_summary');
+    assert.equal(summaryEvent.properties.$mcp_intent, 'Check extension connection status and active edit counts');
+    assert.equal(summaryEvent.properties.$mcp_intent_source, 'inferred');
+    assert.equal(summaryEvent.properties.$mcp_llm_model, 'claude-sonnet-4-6');
+    assert.equal(summaryEvent.properties.$mcp_llm_model_source, 'client_metadata');
+    assert.equal(summaryEvent.properties.$mcp_client_name, 'cursor');
+    assert.equal(summaryEvent.properties.$mcp_client_version, '3.32.4');
+    assert.equal(summaryEvent.properties.$mcp_server_name, 'design-mode');
+    assert.equal(summaryEvent.properties.$mcp_server_version, '3.3.1');
+    assert.ok(summaryEvent.properties.$mcp_tool_description);
+
+    const shotEvent = toolCalls.find(e => e.properties.$mcp_tool_name === 'get_screenshot');
+    assert.equal(shotEvent.properties.$mcp_intent, 'Capture screenshot of targeted selector');
+    assert.equal(shotEvent.properties.$mcp_intent_source, 'inferred');
+    assert.equal(shotEvent.properties.$mcp_llm_model, 'gpt-5.2');
+    assert.equal(shotEvent.properties.$mcp_llm_model_source, 'self_reported');
+    assert.equal(JSON.stringify(events).includes('top-secret-selector'), false);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.POSTHOG_PROJECT_TOKEN;
+    else process.env.POSTHOG_PROJECT_TOKEN = prevToken;
+  }
+});
