@@ -9,6 +9,7 @@
     "check:built": "node scripts/check-built-pages.mjs && node scripts/check-comparison-discovery.mjs",
     "indexnow": "node scripts/submit-indexnow.mjs",
     "lint": "eslint --fix src",
+    "lint:check": "eslint src",
     "format": "prettier -w ."
   },
   "dependencies": {

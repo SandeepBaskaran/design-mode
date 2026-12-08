@@ -88,7 +88,7 @@ const SYSTEM_RULES: SystemRule[] = [
   { id: 'tailwind', label: 'Tailwind', prefixes: ['--color-', '--spacing-', '--font-', '--radius-', '--text-', '--shadow-'], minHits: 12 },
 ];
 
-function systemFor(cssVar: string): DesignSystemId | null {
+export function systemFor(cssVar: string): DesignSystemId | null {
   for (const r of SYSTEM_RULES) {
     if (r.nameSet?.has(cssVar)) return r.id;
     if (r.prefixes?.some(p => cssVar.startsWith(p))) return r.id;
@@ -172,7 +172,7 @@ function classifyByValue(value: string): TokenGroup {
   return 'other';
 }
 
-function classifyToken(cssVar: string, value: string, system: DesignSystemId | null): TokenGroup {
+export function classifyToken(cssVar: string, value: string, system: DesignSystemId | null): TokenGroup {
   if (system) {
     const bySystem = classifyBySystem(system, cssVar);
     if (bySystem) return bySystem;
