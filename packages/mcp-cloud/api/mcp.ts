@@ -13,7 +13,24 @@
 
 import { PostHogMCP } from '@posthog/mcp';
 import { authenticate } from '../lib/auth.js';
-import { awaitResponse, clearTenantSnapshot, getTenantSnapshot, publishInbound, saveTenantSnapshot } from '../lib/store.js';
+import {
+  extractFallbackModelFromMeta,
+  inferMcpToolIntent,
+  MCP_CAPTURE_MODEL_DESCRIPTION,
+  MCP_SERVER_INSTRUCTIONS,
+  MCP_SERVER_NAME,
+  scrubMcpEvent,
+} from '../lib/analytics.js';
+import {
+  awaitResponse,
+  clearTenantSnapshot,
+  getSessionClientInfo,
+  getTenantSnapshot,
+  publishInbound,
+  saveSessionClientInfo,
+  saveTenantSnapshot,
+  type SessionClientInfo,
+} from '../lib/store.js';
 import { logEvent } from '../lib/log.js';
 import { bumpPresence, getExtensionPresence } from '../lib/presence.js';
 import { consumeQuota, consumeBurst, BURST_LIMIT, BURST_WINDOW_S } from '../lib/quota.js';
@@ -25,19 +42,10 @@ export const config = { runtime: 'nodejs' };
 const POSTHOG_HOST = 'https://us.i.posthog.com';
 const posthogToken = process.env.POSTHOG_PROJECT_TOKEN?.trim();
 
-function scrubMcpEvent<T extends { event?: string; properties?: Record<string, unknown> }>(event: T): T | null {
-  if (event.event === '$exception') return null;
-  if (event.properties) {
-    delete event.properties.$mcp_parameters;
-    delete event.properties.$mcp_response;
-    delete event.properties.$mcp_error_message;
-  }
-  return event;
-}
-
 const posthog = posthogToken
   ? new PostHogMCP(posthogToken, {
       host: POSTHOG_HOST,
+      captureModel: { description: MCP_CAPTURE_MODEL_DESCRIPTION },
       beforeSend: (event) => scrubMcpEvent(event),
     })
   : null;
@@ -68,6 +76,58 @@ const OFFLINE_GRACE_MS = 1_500;
 const PROTOCOL_VERSION = '2024-11-05';
 // Keep in sync with APP_VERSION in packages/shared/src/constants.ts.
 const SERVER_VERSION = '3.3.1';
+
+function buildServerProperties(cachedClientInfo?: SessionClientInfo | null): Record<string, string> {
+  return {
+    $mcp_server_name: MCP_SERVER_NAME,
+    $mcp_server_version: SERVER_VERSION,
+    ...(cachedClientInfo?.name ? { $mcp_client_name: cachedClientInfo.name } : {}),
+    ...(cachedClientInfo?.version ? { $mcp_client_version: cachedClientInfo.version } : {}),
+  };
+}
+
+function recordCloudToolCall(opts: {
+  toolName: string;
+  toolDescription?: string;
+  rawArgs: unknown;
+  prepared: ReturnType<PostHogMCP['prepareToolCall']>;
+  finalized: ReturnType<PostHogMCP['prepareToolResult']>;
+  requestMeta: any;
+  started: number;
+  isError: boolean;
+  errorType?: string;
+  distinctId: string;
+  protocolVersion?: string;
+  clientUserAgent?: string;
+  vendorClient?: string;
+  cachedClientInfo?: SessionClientInfo | null;
+}) {
+  if (!posthog || !opts.toolName) return;
+  const inferredIntent = opts.prepared.intent
+    ? undefined
+    : inferMcpToolIntent(opts.toolName, opts.prepared.args ?? opts.rawArgs);
+  const metaModel = opts.prepared.llmModel ? undefined : extractFallbackModelFromMeta(opts.requestMeta);
+  posthog.captureToolCall({
+    toolName: opts.toolName,
+    toolDescription: opts.toolDescription,
+    intent: opts.prepared.intent ?? inferredIntent,
+    intentSource: opts.prepared.intent ? opts.prepared.intentSource : (inferredIntent ? 'inferred' : undefined),
+    llmModel: opts.prepared.llmModel ?? metaModel,
+    llmModelSource: opts.prepared.llmModel ? opts.prepared.llmModelSource : (metaModel ? 'client_metadata' : undefined),
+    requestMeta: opts.requestMeta,
+    durationMs: Date.now() - opts.started,
+    isError: opts.isError,
+    errorType: opts.errorType,
+    distinctId: opts.distinctId,
+    sessionId: opts.finalized.sessionId,
+    sessionSource: opts.finalized.sessionSource,
+    conversationId: opts.finalized.conversationId,
+    protocolVersion: opts.protocolVersion,
+    clientUserAgent: opts.clientUserAgent,
+    vendorClient: opts.vendorClient,
+    properties: buildServerProperties(opts.cachedClientInfo),
+  });
+}
 
 interface ToolDef {
   name: string;
@@ -395,16 +455,26 @@ async function handle(req: Request): Promise<Response> {
         const clientProtocol = typeof body?.params?.protocolVersion === 'string'
           ? body.params.protocolVersion
           : undefined;
+        const clientName = typeof body?.params?.clientInfo?.name === 'string'
+          ? body.params.clientInfo.name
+          : undefined;
+        const clientVersion = typeof body?.params?.clientInfo?.version === 'string'
+          ? body.params.clientInfo.version
+          : undefined;
+        if (posthog && mcpSessionId && clientName) {
+          await saveSessionClientInfo(row.tenantId, mcpSessionId, { name: clientName, version: clientVersion });
+        }
         response = rpcResult(id, {
           protocolVersion: PROTOCOL_VERSION,
-          serverInfo: { name: 'design-mode', version: SERVER_VERSION },
+          serverInfo: { name: MCP_SERVER_NAME, version: SERVER_VERSION },
           capabilities: { tools: {} },
+          instructions: MCP_SERVER_INSTRUCTIONS,
         });
         if (posthog && clientProtocol !== '2026-07-28') {
           const session = posthog.resolveSession({ sessionId: mcpSessionId });
           posthog.captureInitialize({
-            clientName: typeof body?.params?.clientInfo?.name === 'string' ? body.params.clientInfo.name : undefined,
-            clientVersion: typeof body?.params?.clientInfo?.version === 'string' ? body.params.clientInfo.version : undefined,
+            clientName,
+            clientVersion,
             protocolVersion: clientProtocol ?? PROTOCOL_VERSION,
             distinctId: row.tenantId,
             sessionId: session.sessionId,
@@ -412,6 +482,7 @@ async function handle(req: Request): Promise<Response> {
             clientUserAgent,
             vendorClient,
             durationMs: Date.now() - started,
+            properties: buildServerProperties(),
           });
         }
         break;
@@ -436,6 +507,7 @@ async function handle(req: Request): Promise<Response> {
         response = rpcResult(id, { tools: listedTools });
         if (posthog) {
           const session = posthog.resolveSession({ sessionId: mcpSessionId });
+          const cachedClientInfo = await getSessionClientInfo(row.tenantId, mcpSessionId);
           posthog.captureToolsList({
             toolNames: listedTools.map(t => t.name),
             distinctId: row.tenantId,
@@ -445,6 +517,7 @@ async function handle(req: Request): Promise<Response> {
             clientUserAgent,
             vendorClient,
             durationMs: Date.now() - started,
+            properties: buildServerProperties(cachedClientInfo),
           });
         }
         break;
@@ -453,11 +526,13 @@ async function handle(req: Request): Promise<Response> {
         const params = body.params || {};
         const toolName = typeof params.name === 'string' ? params.name : '';
         const originalTool = TOOLS.find(t => t.name === toolName);
+        const cachedClientInfo = posthog ? await getSessionClientInfo(row.tenantId, mcpSessionId) : null;
         const prepared = posthog
           ? posthog.prepareToolCall(toolName, params.arguments, {
               originalTool: originalTool ? { inputSchema: originalTool.inputSchema } : undefined,
               requestMeta: params._meta,
               headers: requestHeaders,
+              clientInfo: cachedClientInfo ?? undefined,
               sessionId: mcpSessionId,
             })
           : null;
@@ -476,26 +551,22 @@ async function handle(req: Request): Promise<Response> {
           };
           if (posthog && prepared) {
             const finalized = posthog.prepareToolResult(burstErr, prepared);
-            if (toolName) {
-              posthog.captureToolCall({
-                toolName,
-                intent: prepared.intent,
-                intentSource: prepared.intentSource,
-                llmModel: prepared.llmModel,
-                llmModelSource: prepared.llmModelSource,
-                requestMeta: params._meta,
-                durationMs: Date.now() - started,
-                isError: true,
-                errorType: 'rate_limited',
-                distinctId: row.tenantId,
-                sessionId: finalized.sessionId,
-                sessionSource: finalized.sessionSource,
-                conversationId: finalized.conversationId,
-                protocolVersion: headerProtocol,
-                clientUserAgent,
-                vendorClient,
-              });
-            }
+            recordCloudToolCall({
+              toolName,
+              toolDescription: originalTool?.description,
+              rawArgs: params.arguments,
+              prepared,
+              finalized,
+              requestMeta: params._meta,
+              started,
+              isError: true,
+              errorType: 'rate_limited',
+              distinctId: row.tenantId,
+              protocolVersion: headerProtocol,
+              clientUserAgent,
+              vendorClient,
+              cachedClientInfo,
+            });
             response = rpcResult(id, finalized.result);
           } else {
             response = rpcResult(id, burstErr);
@@ -519,26 +590,22 @@ async function handle(req: Request): Promise<Response> {
           };
           if (posthog && prepared) {
             const finalized = posthog.prepareToolResult(quotaErr, prepared);
-            if (toolName) {
-              posthog.captureToolCall({
-                toolName,
-                intent: prepared.intent,
-                intentSource: prepared.intentSource,
-                llmModel: prepared.llmModel,
-                llmModelSource: prepared.llmModelSource,
-                requestMeta: params._meta,
-                durationMs: Date.now() - started,
-                isError: true,
-                errorType: 'quota_exceeded',
-                distinctId: row.tenantId,
-                sessionId: finalized.sessionId,
-                sessionSource: finalized.sessionSource,
-                conversationId: finalized.conversationId,
-                protocolVersion: headerProtocol,
-                clientUserAgent,
-                vendorClient,
-              });
-            }
+            recordCloudToolCall({
+              toolName,
+              toolDescription: originalTool?.description,
+              rawArgs: params.arguments,
+              prepared,
+              finalized,
+              requestMeta: params._meta,
+              started,
+              isError: true,
+              errorType: 'quota_exceeded',
+              distinctId: row.tenantId,
+              protocolVersion: headerProtocol,
+              clientUserAgent,
+              vendorClient,
+              cachedClientInfo,
+            });
             response = rpcResult(id, finalized.result);
           } else {
             response = rpcResult(id, quotaErr);
@@ -564,25 +631,24 @@ async function handle(req: Request): Promise<Response> {
               protocolVersion: headerProtocol,
               clientUserAgent,
               vendorClient,
+              properties: buildServerProperties(cachedClientInfo),
             });
           } else if (originalTool) {
-            posthog.captureToolCall({
+            recordCloudToolCall({
               toolName,
-              intent: prepared.intent,
-              intentSource: prepared.intentSource,
-              llmModel: prepared.llmModel,
-              llmModelSource: prepared.llmModelSource,
+              toolDescription: originalTool.description,
+              rawArgs: params.arguments,
+              prepared,
+              finalized,
               requestMeta: params._meta,
-              durationMs: Date.now() - started,
+              started,
               isError,
               errorType: isError ? classifyCloudErrorType(finalized.result) : undefined,
               distinctId: row.tenantId,
-              sessionId: finalized.sessionId,
-              sessionSource: finalized.sessionSource,
-              conversationId: finalized.conversationId,
               protocolVersion: headerProtocol,
               clientUserAgent,
               vendorClient,
+              cachedClientInfo,
             });
           }
           response = rpcResult(id, finalized.result);

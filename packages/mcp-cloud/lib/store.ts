@@ -26,6 +26,14 @@ export const POLL_INTERVAL_MS = 250;
 export function inboundKey(tenantId: string): string { return `inbound:${tenantId}`; }
 export function responseKey(tenantId: string, requestId: string): string { return `resp:${tenantId}:${requestId}`; }
 export function snapshotKey(tenantId: string): string { return `snapshot:${tenantId}`; }
+export function clientInfoKey(tenantId: string, sessionId: string): string {
+  return `client_info:${tenantId}:${sessionId}`;
+}
+
+export interface SessionClientInfo {
+  name: string;
+  version?: string;
+}
 
 export interface TenantSnapshot {
   cachedAt: string;
@@ -137,5 +145,36 @@ export async function clearTenantSnapshot(tenantId: string): Promise<void> {
     await c.del(snapshotKey(tenantId));
   } catch {
     /* non-fatal */
+  }
+}
+
+export async function saveSessionClientInfo(
+  tenantId: string,
+  sessionId: string | undefined,
+  info: { name?: string; version?: string },
+): Promise<void> {
+  if (!sessionId || !info.name) return;
+  try {
+    const c = await kv();
+    const payload: SessionClientInfo = info.version ? { name: info.name, version: info.version } : { name: info.name };
+    await c.set(clientInfoKey(tenantId, sessionId), JSON.stringify(payload), { EX: SNAPSHOT_TTL_S });
+  } catch {
+    /* non-fatal */
+  }
+}
+
+export async function getSessionClientInfo(
+  tenantId: string,
+  sessionId: string | undefined,
+): Promise<SessionClientInfo | null> {
+  if (!sessionId) return null;
+  try {
+    const c = await kv();
+    const raw = await c.get(clientInfoKey(tenantId, sessionId));
+    if (typeof raw !== 'string') return null;
+    const parsed = JSON.parse(raw) as Partial<SessionClientInfo>;
+    return typeof parsed?.name === 'string' && parsed.name ? { name: parsed.name, version: parsed.version } : null;
+  } catch {
+    return null;
   }
 }

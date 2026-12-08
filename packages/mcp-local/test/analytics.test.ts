@@ -5,7 +5,7 @@ import { gunzipSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { PostHog } from '@posthog/mcp';
-import { createLocalPostHog, POSTHOG_INGESTION_HOST, scrubLocalMcpEvent } from '../src/analytics.js';
+import { createLocalPostHog, extractFallbackModelFromMeta, inferLocalToolIntent, POSTHOG_INGESTION_HOST, scrubLocalMcpEvent } from '../src/analytics.js';
 import { createMcpServer } from '../src/mcp-server.js';
 import { createProcessShutdown } from '../src/stdio-lifecycle.js';
 
@@ -94,6 +94,13 @@ test('instrumented local McpServer captures $mcp_initialize, $mcp_tools_list, an
       name: 'get_changes',
       arguments: { context: 'Trigger error scrubbing check' },
     });
+    await client.callTool({
+      name: 'get_screenshot',
+      arguments: { selector: '#sensitive-card' },
+      _meta: { 'gen_ai.request.model': 'gemini-2.5-pro' },
+    });
+    assert.match(client.getInstructions() || '', /context/i);
+    assert.match(client.getInstructions() || '', /llm_model/i);
   } finally {
     await Promise.allSettled([client.close(), mcpServer.close()]);
     await posthog.shutdown();
@@ -112,13 +119,34 @@ test('instrumented local McpServer captures $mcp_initialize, $mcp_tools_list, an
   );
   assert.ok(summaryCall);
   assert.equal(summaryCall.properties.$mcp_intent, 'Check session health');
+  assert.equal(summaryCall.properties.$mcp_intent_source, 'context_parameter');
   assert.equal(summaryCall.properties.$mcp_parameters, undefined);
   assert.equal(summaryCall.properties.$mcp_response, undefined);
+
+  const screenshotCall = events.find(
+    (e) => e.event === '$mcp_tool_call' && e.properties?.$mcp_tool_name === 'get_screenshot',
+  );
+  assert.ok(screenshotCall);
+  assert.equal(screenshotCall.properties.$mcp_intent, 'Capture screenshot of targeted selector');
+  assert.equal(screenshotCall.properties.$mcp_intent_source, 'inferred');
+  assert.equal(screenshotCall.properties.$mcp_llm_model, 'gemini-2.5-pro');
+  assert.equal(screenshotCall.properties.$mcp_llm_model_source, 'client_metadata');
 
   const serialized = JSON.stringify(events);
   assert.equal(serialized.includes('secretSelector'), false);
   assert.equal(serialized.includes('#do-not-send'), false);
+  assert.equal(serialized.includes('#sensitive-card'), false);
   assert.equal(serialized.includes('boom selector'), false);
+});
+
+test('inferLocalToolIntent and extractFallbackModelFromMeta keep telemetry bounded', () => {
+  assert.equal(inferLocalToolIntent('export_changes', { format: 'tailwind' }), 'Export tracked edits as tailwind');
+  assert.equal(inferLocalToolIntent('export_changes', { format: 'arbitrary_text' }), 'Export tracked edits');
+  assert.equal(inferLocalToolIntent('apply_changes', { changes: [{}, {}] }), 'Apply style preview to 2 elements');
+  assert.equal(inferLocalToolIntent('unknown_tool', {}), undefined);
+  assert.equal(extractFallbackModelFromMeta({ model: 'unknown' }), undefined);
+  assert.equal(extractFallbackModelFromMeta({ model: 'not a valid model with spaces' }), undefined);
+  assert.equal(extractFallbackModelFromMeta({ 'gen_ai.request.model': 'claude-sonnet-4-6' }), 'claude-sonnet-4-6');
 });
 
 test('createProcessShutdown runs onShutdown before exiting', async () => {

@@ -61,6 +61,10 @@ step('Release workflow tag input', () => {
   run('node --test scripts/release-workflow.test.mjs', { stdio: 'pipe' });
 });
 
+step('Release preflight unit tests', () => {
+  run('npm run test:release-preflight', { stdio: 'pipe' });
+});
+
 step('Typecheck extension and shared project references', () => {
   run('npm run typecheck:extension', { stdio: 'pipe' });
 });
@@ -136,6 +140,36 @@ step('Manifest sanity (Chrome + Firefox)', () => {
 step('web-ext lint (0 errors)', () => {
   const distReal = realpathSync(resolve(root, 'packages/extension/dist'));
   run(`npx web-ext lint -s "${distReal}" --output text`, { stdio: 'pipe' });
+});
+
+step('Build Safari extension', () => {
+  run('npm run build:extension:safari', { stdio: 'pipe' });
+});
+
+step('Safari bundle and manifest sanity', () => {
+  const expected = [
+    'packages/extension/dist-safari/manifest.json',
+    'packages/extension/dist-safari/content.js',
+    'packages/extension/dist-safari/background.js',
+    'packages/extension/dist-safari/sidepanel.js',
+    'packages/extension/dist-safari/devtools.js',
+    'packages/extension/dist-safari/devtools.html',
+    'packages/extension/dist-safari/safari-help.html',
+    'packages/extension/dist-safari/sidepanel/index.html',
+  ];
+  for (const f of expected) assertFile(f);
+  const manifest = JSON.parse(
+    readFileSync(resolve(root, 'packages/extension/dist-safari/manifest.json'), 'utf8'),
+  );
+  if (manifest.devtools_page !== 'devtools.html') {
+    throw new Error('Safari devtools_page missing');
+  }
+  if (!manifest.permissions?.includes('devtools') || manifest.permissions?.includes('sidePanel')) {
+    throw new Error('Safari manifest must replace sidePanel permission with devtools');
+  }
+  if (manifest.side_panel || manifest.sidebar_action || manifest.browser_specific_settings) {
+    throw new Error('Safari manifest must omit Chrome/Firefox specific keys');
+  }
 });
 
 step('Focused extension logic tests', () => {
@@ -255,6 +289,10 @@ step('Website export integrity', () => {
 
 step('Website routes, images and comparison discovery', () => {
   run('npm --workspace design-mode-website run check:built', { stdio: 'pipe' });
+});
+
+step('Website ESLint check', () => {
+  run('npm --workspace design-mode-website run lint:check', { stdio: 'pipe' });
 });
 
 // ── Report ────────────────────────────────────────────────────────────────

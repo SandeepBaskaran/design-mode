@@ -15,7 +15,32 @@ jobs:
           node-version: '20'
           cache: 'npm'
       - run: npm ci
+      - name: Install redis-server for Cloud MCP relay tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y redis-server
       - run: npm run verify
+        env:
+          REDIS_SERVER_BIN: /usr/bin/redis-server
+
+  browser-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - run: npm ci
+      - name: Install Playwright Chromium for E2E
+        run: npx playwright install --with-deps chromium
+      - name: Build extension, local MCP, and website
+        run: |
+          npm run build:extension
+          npm --workspace @design-mode/mcp-local run build
+          npm run build:website
+      - name: Run Playwright browser E2E suite
+        run: npm run test:e2e:browser
 
   extension-zip:
     if: github.event_name == 'pull_request'

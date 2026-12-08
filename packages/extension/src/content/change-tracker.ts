@@ -847,17 +847,18 @@ export function removeStyleChange(id: string): void {
     removeRule(ch.elementId, ch.property, ch.state || '');
     styleChanges.splice(idx, 1);
     persistSession();
+    scheduleSyncAllChanges();
   }
 }
 
 export function removeDomChange(id: string): void {
   const idx = domChanges.findIndex(c => c.id === id);
-  if (idx !== -1) { domChanges.splice(idx, 1); persistSession(); }
+  if (idx !== -1) { domChanges.splice(idx, 1); persistSession(); scheduleSyncAllChanges(); }
 }
 
 export function removeTextChange(id: string): void {
   const idx = textChanges.findIndex(c => c.id === id);
-  if (idx !== -1) { textChanges.splice(idx, 1); persistSession(); }
+  if (idx !== -1) { textChanges.splice(idx, 1); persistSession(); scheduleSyncAllChanges(); }
 }
 
 // ── Companion auto-fix ─────────────────────────────────────────────
@@ -1060,6 +1061,7 @@ export function applyStyleChange(
       removeRule(elementId, property, state);
       styleChanges.splice(existingIdx, 1);
       persistSession();
+      scheduleSyncAllChanges();
       if (refreshPanel) refreshPanel();
       return null;
     }
@@ -1163,6 +1165,7 @@ export function applyTextChange(
     if (text === existing.oldText) {
       textChanges.splice(existingIdx, 1);
       persistSession();
+      scheduleSyncAllChanges();
       if (refreshPanel) refreshPanel();
       return null;
     }
@@ -1214,6 +1217,7 @@ export function applyHtmlChange(
     if (nextHtml === existing.oldText) {
       textChanges.splice(existingIdx, 1);
       persistSession();
+      scheduleSyncAllChanges();
       if (refreshPanel) refreshPanel();
       return null;
     }
@@ -1259,6 +1263,7 @@ export function applyAttributeChange(
     if (value === existing.oldText) {
       textChanges.splice(existingIdx, 1);
       persistSession();
+      scheduleSyncAllChanges();
       if (refreshPanel) refreshPanel();
       return null;
     }
@@ -1320,6 +1325,7 @@ export function recordDomChange(
           : destination.parentSelector === inheritedOrigin.parentSelector && destination.index === inheritedOrigin.index;
       if (sameSpot) {
         persistSession();
+        scheduleSyncAllChanges();
         return null;
       }
     }
@@ -1356,6 +1362,7 @@ export function recordDomChange(
         }
       }
       persistSession();
+      scheduleSyncAllChanges();
       return null;
     }
   }
@@ -2164,6 +2171,17 @@ function syncDomChange(change: DomChange) {
   transportSend({ type: 'DOM_CHANGED', payload: change });
   // Reordering changes positional selectors cached by the local companion.
   if (transportMode === 'local') syncAllChanges();
+}
+
+let syncAllScheduled = false;
+function scheduleSyncAllChanges() {
+  // Coalesce multi-property reverts (e.g. border-radius undo) into one push.
+  if (syncAllScheduled) return;
+  syncAllScheduled = true;
+  queueMicrotask(() => {
+    syncAllScheduled = false;
+    syncAllChanges();
+  });
 }
 
 export function syncAllChanges() {
