@@ -144,13 +144,17 @@ test('auth/register and auth/revoke enforce HTTP methods, CORS, token minting, a
   assert.equal(await auth.verifyToken(reg.token), null);
 });
 
-test('api/mcp handles GET 405, OPTIONS 204, parse errors (-32700), ping, unknown method (-32601), invalid_args, and unknown tools', async () => {
-  const prevToken = process.env.POSTHOG_PROJECT_TOKEN;
-  const prevFetch = globalThis.fetch;
-  process.env.POSTHOG_PROJECT_TOKEN = 'phc_test_routes_token_123';
-  const capturedBatches = [];
-  globalThis.fetch = async (url, init) => {
-    if (String(url).startsWith('https://us.i.posthog.com')) {
+function isPosthogUrl(url) {
+  try {
+    return new URL(String(url)).origin === 'https://us.i.posthog.com';
+  } catch {
+    return false;
+  }
+}
+
+function createPosthogFetchStub(capturedBatches) {
+  return async (url, init) => {
+    if (isPosthogUrl(url)) {
       const body = decodeBody(init?.body);
       capturedBatches.push(body);
       const results = {};
@@ -159,6 +163,14 @@ test('api/mcp handles GET 405, OPTIONS 204, parse errors (-32700), ping, unknown
     }
     throw new Error(`Unexpected fetch to ${url}`);
   };
+}
+
+test('api/mcp handles GET 405, OPTIONS 204, parse errors (-32700), ping, unknown method (-32601), invalid_args, and unknown tools', async () => {
+  const prevToken = process.env.POSTHOG_PROJECT_TOKEN;
+  const prevFetch = globalThis.fetch;
+  process.env.POSTHOG_PROJECT_TOKEN = 'phc_test_routes_token_123';
+  const capturedBatches = [];
+  globalThis.fetch = createPosthogFetchStub(capturedBatches);
 
   try {
     const f = loadMcpCloud();
@@ -229,16 +241,7 @@ test('api/mcp records rate_limited and quota_exceeded errors with inferred inten
   const prevFetch = globalThis.fetch;
   process.env.POSTHOG_PROJECT_TOKEN = 'phc_test_quota_token_123';
   const capturedBatches = [];
-  globalThis.fetch = async (url, init) => {
-    if (String(url).startsWith('https://us.i.posthog.com')) {
-      const body = decodeBody(init?.body);
-      capturedBatches.push(body);
-      const results = {};
-      for (const item of body.batch || []) if (item?.uuid) results[item.uuid] = { result: 'ok' };
-      return new Response(JSON.stringify({ results }), { status: 200, headers: { 'content-type': 'application/json' } });
-    }
-    throw new Error(`Unexpected fetch to ${url}`);
-  };
+  globalThis.fetch = createPosthogFetchStub(capturedBatches);
 
   let burstAllow = false;
   let quotaAllow = true;

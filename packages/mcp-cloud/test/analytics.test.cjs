@@ -263,13 +263,21 @@ test('get_session_summary returns browserOnline:false without isError when offli
   assert.equal(changesData.styleChanges.length, 1);
 });
 
+function isPosthogUrl(url) {
+  try {
+    return new URL(String(url)).origin === 'https://us.i.posthog.com';
+  } catch {
+    return false;
+  }
+}
+
 test('mcp-cloud infers structural intent when context is omitted, resolves fallback _meta model, and preserves cached clientInfo', async () => {
   const prevToken = process.env.POSTHOG_PROJECT_TOKEN;
   const prevFetch = globalThis.fetch;
   process.env.POSTHOG_PROJECT_TOKEN = 'phc_test_cloud_token_123456';
   const capturedBatches = [];
   globalThis.fetch = async (url, init) => {
-    if (String(url).startsWith('https://us.i.posthog.com')) {
+    if (isPosthogUrl(url)) {
       const body = decodeBody(init?.body);
       capturedBatches.push(body);
       const results = {};
