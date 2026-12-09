@@ -10,7 +10,7 @@
 import '../platform/polyfill';
 import { browser } from '../platform/panel-api';
 import { IS_CHROME, IS_FIREFOX, IS_SAFARI } from '../platform/target';
-import { changeCountBucket, classifyErrorCode, commandOutcome, messageFeatures, pageSchemeFromUrl, sendToAgentBlock, styleAnalytics, styleAnalyticsList, thrownFailure, type AnalyticsEvent } from '../platform/analytics';
+import { changeCountBucket, classifyErrorCode, commandOutcome, messageFeatures, nudgeAmountBucket, pageSchemeFromUrl, sendToAgentBlock, styleAnalytics, styleAnalyticsList, thrownFailure, type AnalyticsEvent } from '../platform/analytics';
 import { openPanel, preparePanelTarget } from '../platform/panel';
 import { detectLaunchCapabilities, supportedLaunchSurface, pipFailureMessage } from '../platform/launch-capabilities';
 import {
@@ -221,13 +221,76 @@ let shortcutsOpen = false;
 let browserCommandsLoaded = false;
 const browserCommandsMap: Record<string, string> = {};
 let lastShortcutScreenshotAt = 0;
-function requestScreenshotDebounced() {
+function requestScreenshotDebounced(usedShortcut = false) {
   const now = Date.now();
   if (now - lastShortcutScreenshotAt < 800) return;
   lastShortcutScreenshotAt = now;
-  void runInspectorAction(takeScreenshot());
+  void runInspectorAction(takeScreenshot(beginInspectorOperation(), usedShortcut));
 }
-function closePanelFromShortcut() {
+let activeAnnotateUsedShortcut: boolean | undefined;
+const seenSessionTelemetry = new Set<string>();
+function trackSessionOnce(key: string, event: AnalyticsEvent) {
+  if (seenSessionTelemetry.has(key)) return;
+  seenSessionTelemetry.add(key);
+  trackFeature(event);
+}
+function trackSettingChange(setting: string, value?: string, action: 'edit' | 'reset' = 'edit') {
+  trackFeature({ feature: 'setting_change', outcome: 'state', setting, ...(value ? { value } : {}), action });
+}
+let nudgeSettingTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleNudgeSettingAnalytics(value: number) {
+  if (nudgeSettingTimer) clearTimeout(nudgeSettingTimer);
+  nudgeSettingTimer = setTimeout(() => {
+    nudgeSettingTimer = null;
+    trackSettingChange('nudge_amount', nudgeAmountBucket(value));
+  }, 800);
+}
+function trackShortcutActionFromPage(msg: any) {
+  const page_scheme = pageSchemeFromUrl(boundPageUrl);
+  const shortcut = String(msg?.shortcut || '');
+  switch (shortcut) {
+    case 'toggle-inspect':
+      trackFeature({ feature: 'inspect', outcome: 'command_acknowledged', used_shortcut: true, page_scheme });
+      break;
+    case 'freeze-animations':
+      trackFeature({ feature: 'motion_preview', action: 'freeze', outcome: 'command_acknowledged', used_shortcut: true, page_scheme });
+      break;
+    case 'undo':
+    case 'redo': {
+      const outcome = msg?.ok === false
+        ? commandOutcome({ ok: false, error: msg?.error || 'Rejected' })
+        : { outcome: 'command_acknowledged' as const };
+      trackFeature({ feature: shortcut, ...outcome, used_shortcut: true, page_scheme });
+      break;
+    }
+    case 'delete-element':
+      trackFeature({ feature: 'dom', action: 'delete', outcome: 'command_acknowledged', used_shortcut: true, page_scheme });
+      break;
+    case 'duplicate-element':
+      trackFeature({ feature: 'dom', action: 'duplicate', outcome: 'command_acknowledged', used_shortcut: true, page_scheme });
+      break;
+    case 'toggle-visibility':
+      trackSessionOnce('layer_step:visibility:1', { feature: 'layer_step', action: 'visibility', outcome: 'command_acknowledged', used_shortcut: true, page_scheme });
+      break;
+    case 'select-parent':
+      trackSessionOnce('layer_step:parent:1', { feature: 'layer_step', action: 'parent', outcome: 'command_acknowledged', used_shortcut: true, page_scheme });
+      break;
+    case 'select-child':
+      trackSessionOnce('layer_step:child:1', { feature: 'layer_step', action: 'child', outcome: 'command_acknowledged', used_shortcut: true, page_scheme });
+      break;
+    case 'deselect':
+      trackSessionOnce('layer_step:deselect:1', { feature: 'layer_step', action: 'deselect', outcome: 'command_acknowledged', used_shortcut: true, page_scheme });
+      break;
+    case 'region-comment':
+      activeAnnotateUsedShortcut = true;
+      trackFeature({ feature: 'annotate', kind: 'region', outcome: 'attempt', used_shortcut: true, page_scheme });
+      break;
+  }
+}
+function closePanelFromShortcut(usedShortcut = false) {
+  if (usedShortcut) {
+    trackSessionOnce('panel_state:close', { feature: 'panel_state', outcome: 'state', action: 'close', used_shortcut: true });
+  }
   if (IS_SAFARI) { void runInspectorAction(send({ type: 'SP_DEACTIVATE' })); return; }
   try { window.close(); } catch {}
 }
@@ -956,7 +1019,11 @@ async function send(msg: any, operation = beginInspectorOperation()): Promise<an
     msg?.type === 'SP_PREVIEW_ANIMATION' ? { action: 'preview', section: 'motion', motion_trigger: 'loop' } :
     msg?.type === 'SP_REPLAY_APPEAR' ? { action: 'replay', section: 'motion', motion_trigger: 'appear' } :
     msg?.type === 'SP_FORCE_STATE' ? { action: 'force', state: 'on', section: 'motion', ...(forceTrigger ? { motion_trigger: forceTrigger } : {}) } :
+    msg?.type === 'SP_TOGGLE_FREEZE' ? { action: 'freeze' } :
     {};
+  const usedShortcutProp: Partial<AnalyticsEvent> = typeof msg?.analyticsUsedShortcut === 'boolean'
+    ? { used_shortcut: msg.analyticsUsedShortcut }
+    : {};
   const page_scheme = pageSchemeFromUrl(boundPageUrl);
   // One event per command, with its outcome. There is no separate "attempt"
   // event: it doubled the volume and only the outcome says what happened.
@@ -965,12 +1032,12 @@ async function send(msg: any, operation = beginInspectorOperation()): Promise<an
     // The screenshot's own result (clipboard or download) is reported by takeScreenshot.
     if (msg?.type === 'SP_SCREENSHOT' && fields.outcome === 'command_acknowledged') return;
     const emit = (event: AnalyticsEvent) => { if (feature !== 'style' || styleEventDue(event)) trackFeature(event); };
-    if (styleBatch.length <= 1) emit({ feature, page_scheme, ...extra, ...fields });
-    else for (const item of styleBatch) emit({ feature, page_scheme, ...extra, ...item, ...fields });
+    if (styleBatch.length <= 1) emit({ feature, page_scheme, ...extra, ...usedShortcutProp, ...fields });
+    else for (const item of styleBatch) emit({ feature, page_scheme, ...extra, ...usedShortcutProp, ...item, ...fields });
   };
   // Analytics-only tags only label the event above; strip them before forwarding.
-  const wire = msg && typeof msg === 'object' && ('analyticsTrigger' in msg || 'analyticsSection' in msg || 'analyticsMotionTrigger' in msg || 'silentAnalytics' in msg)
-    ? (({ analyticsTrigger: _t, analyticsSection: _s, analyticsMotionTrigger: _m, silentAnalytics: _silent, ...command }) => command)(msg)
+  const wire = msg && typeof msg === 'object' && ('analyticsTrigger' in msg || 'analyticsSection' in msg || 'analyticsMotionTrigger' in msg || 'analyticsUsedShortcut' in msg || 'silentAnalytics' in msg)
+    ? (({ analyticsTrigger: _t, analyticsSection: _s, analyticsMotionTrigger: _m, analyticsUsedShortcut: _u, silentAnalytics: _silent, ...command }) => command)(msg)
     : msg;
   const stamped = (myTabId != null && msg && typeof msg.type === 'string' && msg.type.startsWith('SP_'))
     ? { ...wire, targetTabId: myTabId }
@@ -1041,11 +1108,11 @@ port.onMessage.addListener((msg) => {
     return;
   }
   if (msg.type === 'REQUEST_SCREENSHOT') {
-    requestScreenshotDebounced();
+    requestScreenshotDebounced(true);
     return;
   }
   if (msg.type === 'CLOSE_PANEL') {
-    closePanelFromShortcut();
+    closePanelFromShortcut(!!msg.fromShortcut);
     return;
   }
   if (msg.type === 'PAGE_NAVIGATING') {
@@ -2115,11 +2182,11 @@ async function applyHtml(elementId: string, html: string, operation = beginInspe
   operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SET_HTML', elementId, selector: info?.id === elementId ? info?.selector : undefined, html }, operation)); if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; if (res.undoCount != null) undoCount = res.undoCount; if (res.redoCount != null) redoCount = res.redoCount; render(); }
 async function applyAttribute(elementId: string, attributeName: string, value: string, operation = beginInspectorOperation()) {
   operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SET_ATTRIBUTE', elementId, selector: info?.id === elementId ? info?.selector : undefined, attributeName, value }, operation)); if (res.info) info = res.info; if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.undoCount != null) undoCount = res.undoCount; if (res.redoCount != null) redoCount = res.redoCount; render(); }
-async function domAction(action: string, operation = beginInspectorOperation()) {
+async function domAction(action: string, operation = beginInspectorOperation(), usedShortcut = false) {
   operation.assertCurrent();
   if (action === 'duplicate' && multiSelectIds.length >= 2) {
     for (const id of [...multiSelectIds]) {
-      await operation.wait(send({ type: 'SP_DOM_ACTION', action: 'duplicate', elementId: id }, operation));
+      await operation.wait(send({ type: 'SP_DOM_ACTION', action: 'duplicate', elementId: id, analyticsUsedShortcut: usedShortcut }, operation));
     }
     await operation.wait(refreshDomTree(operation));
     await operation.wait(refreshChanges(operation));
@@ -2127,7 +2194,7 @@ async function domAction(action: string, operation = beginInspectorOperation()) 
     return;
   }
   const elementIds = action === 'delete' && multiSelectIds.length > 0 ? [...multiSelectIds] : undefined;
-  const res = await operation.wait(send({ type: 'SP_DOM_ACTION', action, elementId: info?.id, selector: info?.selector, elementIds }, operation));
+  const res = await operation.wait(send({ type: 'SP_DOM_ACTION', action, elementId: info?.id, selector: info?.selector, elementIds, analyticsUsedShortcut: usedShortcut }, operation));
   if (res.info) info = res.info;
   else if (action === 'delete' || action === 'cut') info = null;
   if (action === 'delete' && elementIds) {
@@ -2216,14 +2283,30 @@ async function handleLayerClick(id: string, e: MouseEvent, operation = beginInsp
   if (multiSelectIds.length > 0) await operation.wait(pushMultiSelectIds([], operation));
   await operation.wait(selectElement(id, operation));
 }
-async function selectParent(operation = beginInspectorOperation()) {
-  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SELECT_PARENT' }, operation)); if (res.payload || res.info) info = res.payload || res.info; hydrateLayoutGuidesFromPayload(info); render(); }
-async function selectChild(operation = beginInspectorOperation()) {
-  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_SELECT_CHILD' }, operation)); if (res.payload || res.info) info = res.payload || res.info; hydrateLayoutGuidesFromPayload(info); render(); }
-async function undoAction(operation = beginInspectorOperation()) {
-  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_UNDO' }, operation)); if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; if (res.comments) comments = res.comments; if (res.info) info = res.info; undoCount = res.undoCount ?? Math.max(0, undoCount - 1); redoCount = res.redoCount ?? redoCount + 1; render(); await operation.wait(refreshDomTree(operation)); await operation.wait(refreshChanges(operation)); }
-async function redoAction(operation = beginInspectorOperation()) {
-  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_REDO' }, operation)); if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; if (res.comments) comments = res.comments; if (res.info) info = res.info; undoCount = res.undoCount ?? undoCount + 1; redoCount = res.redoCount ?? Math.max(0, redoCount - 1); render(); await operation.wait(refreshDomTree(operation)); await operation.wait(refreshChanges(operation)); }
+async function selectParent(operation = beginInspectorOperation(), usedShortcut = false) {
+  operation.assertCurrent();
+  const res = await operation.wait(send({ type: 'SP_SELECT_PARENT' }, operation));
+  if (res.payload || res.info) {
+    info = res.payload || res.info;
+    hydrateLayoutGuidesFromPayload(info);
+    trackSessionOnce('layer_step:parent:' + (usedShortcut ? '1' : '0'), { feature: 'layer_step', action: 'parent', outcome: 'command_acknowledged', used_shortcut: usedShortcut });
+  }
+  render();
+}
+async function selectChild(operation = beginInspectorOperation(), usedShortcut = false) {
+  operation.assertCurrent();
+  const res = await operation.wait(send({ type: 'SP_SELECT_CHILD' }, operation));
+  if (res.payload || res.info) {
+    info = res.payload || res.info;
+    hydrateLayoutGuidesFromPayload(info);
+    trackSessionOnce('layer_step:child:' + (usedShortcut ? '1' : '0'), { feature: 'layer_step', action: 'child', outcome: 'command_acknowledged', used_shortcut: usedShortcut });
+  }
+  render();
+}
+async function undoAction(operation = beginInspectorOperation(), usedShortcut = false) {
+  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_UNDO', analyticsUsedShortcut: usedShortcut }, operation)); if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; if (res.comments) comments = res.comments; if (res.info) info = res.info; undoCount = res.undoCount ?? Math.max(0, undoCount - 1); redoCount = res.redoCount ?? redoCount + 1; render(); await operation.wait(refreshDomTree(operation)); await operation.wait(refreshChanges(operation)); }
+async function redoAction(operation = beginInspectorOperation(), usedShortcut = false) {
+  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_REDO', analyticsUsedShortcut: usedShortcut }, operation)); if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; if (res.comments) comments = res.comments; if (res.info) info = res.info; undoCount = res.undoCount ?? undoCount + 1; redoCount = res.redoCount ?? Math.max(0, redoCount - 1); render(); await operation.wait(refreshDomTree(operation)); await operation.wait(refreshChanges(operation)); }
 async function moveLayer(dir: 'up' | 'down', operation = beginInspectorOperation()) {
   operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_DOM_ACTION', action: 'move-' + dir }, operation)); if (res.domChanges) domChanges = res.domChanges; await operation.wait(refreshDomTree(operation)); }
 // Briefly swap an action button's contents to a check + confirmation label,
@@ -2386,7 +2469,7 @@ function showCaptureToast(kind: 'success' | 'error', text: string) {
   render();
 }
 
-async function takeScreenshot(operation = beginInspectorOperation()) {
+async function takeScreenshot(operation = beginInspectorOperation(), usedShortcut = false) {
   operation.assertCurrent();
   // The panel auto-selects <body> as the "Page" context, which isn't a real
   // selection — capture the current viewport (no scroll) rather than crop+scroll
@@ -2395,7 +2478,8 @@ async function takeScreenshot(operation = beginInspectorOperation()) {
   const target = isPage ? 'viewport' : 'element';
   const wantClipboard = captureMode === 'clipboard' || captureMode === 'both';
   const wantDownload = captureMode === 'download' || captureMode === 'both';
-  const capture = send({ type: 'SP_SCREENSHOT', target }, operation);
+  const shortcutProp = typeof usedShortcut === 'boolean' ? { used_shortcut: usedShortcut } : {};
+  const capture = send({ type: 'SP_SCREENSHOT', target, analyticsUsedShortcut: usedShortcut }, operation);
   const safariClipboard = IS_SAFARI && wantClipboard ? writeScreenshotClipboard(capture) : null;
   const res = await operation.wait(capture);
   if (!res.dataUrl) { showCaptureToast('error', 'Capture failed'); return; }
@@ -2410,12 +2494,12 @@ async function takeScreenshot(operation = beginInspectorOperation()) {
       const blob = await operation.wait(resp.blob());
       await operation.wait(navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]));
       clipboardOk = true;
-      trackFeature({ feature: 'screenshot', outcome: 'clipboard_completed' });
+      trackFeature({ feature: 'screenshot', outcome: 'clipboard_completed', ...shortcutProp });
     } catch (err) {
     operation.assertCurrent();
       console.warn('[DM] Clipboard write failed', err);
       clipboardOk = false;
-      trackFeature({ feature: 'screenshot', outcome: 'clipboard_failed', reason: 'rejected', error_code: 'clipboard_denied' });
+      trackFeature({ feature: 'screenshot', outcome: 'clipboard_failed', reason: 'rejected', error_code: 'clipboard_denied', ...shortcutProp });
     }
   }
   if (wantDownload) {
@@ -2423,8 +2507,8 @@ async function takeScreenshot(operation = beginInspectorOperation()) {
       const a = document.createElement('a');
       a.href = res.dataUrl; a.download = filename; a.click();
       downloadOk = true;
-      trackFeature({ feature: 'screenshot', outcome: 'download_initiated' });
-    } catch (err) { downloadOk = false; trackFeature({ feature: 'screenshot', outcome: 'download_failed', reason: 'rejected', error_code: 'download_blocked' }); }
+      trackFeature({ feature: 'screenshot', outcome: 'download_initiated', ...shortcutProp });
+    } catch (err) { downloadOk = false; trackFeature({ feature: 'screenshot', outcome: 'download_failed', reason: 'rejected', error_code: 'download_blocked', ...shortcutProp }); }
   }
   const btn = root.querySelector('[data-dm-action="screenshot"]');
   if (btn && (clipboardOk || downloadOk)) { btn.innerHTML = icon('check', 14); setTimeout(() => render(), 1200); }
@@ -2446,7 +2530,11 @@ async function submitComment(operation = beginInspectorOperation()) {
       showCaptureToast('error', response.error || 'Comment was not saved. Please retry.');
       return;
     }
-    if (!editingCommentId) trackFeature({ feature: 'annotate', kind: regionCommentPending ? 'region' : 'element', outcome: 'completed' });
+    if (!editingCommentId) {
+      const shortcutProp = typeof activeAnnotateUsedShortcut === 'boolean' ? { used_shortcut: activeAnnotateUsedShortcut } : {};
+      trackFeature({ feature: 'annotate', kind: regionCommentPending ? 'region' : 'element', outcome: 'completed', ...shortcutProp });
+    }
+    activeAnnotateUsedShortcut = undefined;
     editingCommentId = null; regionCommentPending = false;
     commentMode = false; commentText = ''; await operation.wait(refreshChanges(operation));
   } finally { if (operation.isCurrent()) commentSubmitting = false; }
@@ -2454,19 +2542,27 @@ async function submitComment(operation = beginInspectorOperation()) {
 function cancelComment() {
   // A new annotation that was started and abandoned (editing an existing comment is not one).
   if ((commentMode && !editingCommentId) || awaitingRegionDraw) {
-    trackFeature({ feature: 'annotate', kind: regionCommentPending || awaitingRegionDraw ? 'region' : 'element', outcome: 'cancelled' });
+    const shortcutProp = typeof activeAnnotateUsedShortcut === 'boolean' ? { used_shortcut: activeAnnotateUsedShortcut } : {};
+    trackFeature({ feature: 'annotate', kind: regionCommentPending || awaitingRegionDraw ? 'region' : 'element', outcome: 'cancelled', ...shortcutProp });
   }
+  activeAnnotateUsedShortcut = undefined;
   // If a region draw or freshly-drawn region box is active, drop it on the content side.
   if (awaitingRegionDraw || regionCommentPending) { void send({ type: 'SP_CANCEL_REGION_COMMENT' }).catch(() => {}); }
   commentMode = false; commentText = ''; editingCommentId = null; viewingCommentId = null;
   commentDirty = false; regionCommentPending = false; awaitingRegionDraw = false; render();
 }
-function startComment() { if (!info) return; trackFeature({ feature: 'annotate', kind: 'element', outcome: 'attempt' }); commentMode = true; commentText = ''; editingCommentId = null; viewingCommentId = null; commentDirty = false; render(); }
+function startComment(usedShortcut = false) { if (!info) return; activeAnnotateUsedShortcut = usedShortcut; trackFeature({ feature: 'annotate', kind: 'element', outcome: 'attempt', used_shortcut: usedShortcut }); commentMode = true; commentText = ''; editingCommentId = null; viewingCommentId = null; commentDirty = false; render(); }
 // Region comment: ask the content script to enter draw mode. The composer
 // opens later, when the REGION_DRAWN message arrives.
-function startRegionComment() {
-  if (awaitingRegionDraw) { awaitingRegionDraw = false; trackFeature({ feature: 'annotate', kind: 'region', outcome: 'cancelled' }); void runInspectorAction(send({ type: 'SP_CANCEL_REGION_COMMENT' })); render(); return; }
-  trackFeature({ feature: 'annotate', kind: 'region', outcome: 'attempt' });
+function startRegionComment(usedShortcut = false) {
+  if (awaitingRegionDraw) {
+    const shortcutProp = typeof activeAnnotateUsedShortcut === 'boolean' ? { used_shortcut: activeAnnotateUsedShortcut } : {};
+    awaitingRegionDraw = false; activeAnnotateUsedShortcut = undefined;
+    trackFeature({ feature: 'annotate', kind: 'region', outcome: 'cancelled', ...shortcutProp });
+    void runInspectorAction(send({ type: 'SP_CANCEL_REGION_COMMENT' })); render(); return;
+  }
+  activeAnnotateUsedShortcut = usedShortcut;
+  trackFeature({ feature: 'annotate', kind: 'region', outcome: 'attempt', used_shortcut: usedShortcut });
   commentMode = false; regionCommentPending = false; awaitingRegionDraw = true;
   void runInspectorAction(send({ type: 'SP_START_REGION_COMMENT' }));
   render();
@@ -2693,12 +2789,16 @@ function scrollToComment(comment: CommentEntry) {
   runInspectorAction(send({ type: 'SP_SELECT_ELEMENT', elementId: comment.elementId }));
   render();
 }
-async function toggleLayerVisibility(layerId: string, operation = beginInspectorOperation()) {
-  operation.assertCurrent(); await operation.wait(send({ type: 'SP_TOGGLE_VISIBILITY', elementId: layerId }, operation)); await operation.wait(refreshDomTree(operation)); }
+async function toggleLayerVisibility(layerId: string, operation = beginInspectorOperation(), usedShortcut = false) {
+  operation.assertCurrent();
+  await operation.wait(send({ type: 'SP_TOGGLE_VISIBILITY', elementId: layerId }, operation));
+  trackSessionOnce('layer_step:visibility:' + (usedShortcut ? '1' : '0'), { feature: 'layer_step', action: 'visibility', outcome: 'command_acknowledged', used_shortcut: usedShortcut });
+  await operation.wait(refreshDomTree(operation));
+}
 async function deleteLayer(layerId: string, operation = beginInspectorOperation()) {
-  operation.assertCurrent(); await operation.wait(send({ type: 'SP_DOM_ACTION', action: 'delete', elementId: layerId }, operation)); if (info?.id === layerId) info = null; await operation.wait(refreshDomTree(operation)); await operation.wait(refreshChanges(operation)); }
+  operation.assertCurrent(); await operation.wait(send({ type: 'SP_DOM_ACTION', action: 'delete', elementId: layerId, analyticsUsedShortcut: false }, operation)); if (info?.id === layerId) info = null; await operation.wait(refreshDomTree(operation)); await operation.wait(refreshChanges(operation)); }
 async function duplicateLayer(layerId: string, operation = beginInspectorOperation()) {
-  operation.assertCurrent(); await operation.wait(send({ type: 'SP_DOM_ACTION', action: 'duplicate', elementId: layerId }, operation)); await operation.wait(refreshDomTree(operation)); await operation.wait(refreshChanges(operation)); }
+  operation.assertCurrent(); await operation.wait(send({ type: 'SP_DOM_ACTION', action: 'duplicate', elementId: layerId, analyticsUsedShortcut: false }, operation)); await operation.wait(refreshDomTree(operation)); await operation.wait(refreshChanges(operation)); }
 async function reorderLayer(sourceId: string, targetId: string, position: 'before' | 'after' | 'inside' = 'before', operation = beginInspectorOperation()) {
   operation.assertCurrent();
   await operation.wait(send({ type: 'SP_REORDER_LAYER', sourceId, targetId, position }, operation));
@@ -2734,9 +2834,10 @@ function dropZoneAt(target: HTMLElement, clientY: number): 'before' | 'inside' |
   return 'inside';
 }
 
-function openTokensDrawer(operation = beginInspectorOperation()) {
+function openTokensDrawer(operation = beginInspectorOperation(), usedShortcut = false) {
   tokensOpen = true;
   tokensFocusVar = null;
+  trackSessionOnce('tokens_open:' + (usedShortcut ? '1' : '0'), { feature: 'tokens_open', outcome: 'command_acknowledged', used_shortcut: usedShortcut });
   browser.storage?.session?.get?.(['dm-tokens-tab'])?.then((r: any) => {
     const t = r?.['dm-tokens-tab'];
     if (t === 'declared' || t === 'detected' || t === 'defined') tokensTab = t;
@@ -2754,22 +2855,23 @@ function closeTokensDrawer() {
   render();
 }
 
-function toggleTokensDrawer() {
+function toggleTokensDrawer(usedShortcut = false) {
   if (tokensOpen) closeTokensDrawer();
-  else openTokensDrawer();
+  else openTokensDrawer(beginInspectorOperation(), usedShortcut);
 }
 
-function toggleOriginalPreview(wantOriginal = !previewingOriginal, operation = beginInspectorOperation()) {
+function toggleOriginalPreview(wantOriginal = !previewingOriginal, operation = beginInspectorOperation(), usedShortcut = false) {
   if (wantOriginal) {
     if (siteChangeCount() === 0 && !previewingOriginal) return;
-    void runInspectorAction(send({ type: 'SP_PREVIEW_ORIGINAL' }, operation).then(() => { previewingOriginal = true; render(); }));
+    void runInspectorAction(send({ type: 'SP_PREVIEW_ORIGINAL', analyticsUsedShortcut: usedShortcut }, operation).then(() => { previewingOriginal = true; render(); }));
   } else {
-    void runInspectorAction(send({ type: 'SP_RESTORE_CHANGES' }, operation).then(() => { previewingOriginal = false; render(); }));
+    void runInspectorAction(send({ type: 'SP_RESTORE_CHANGES', analyticsUsedShortcut: usedShortcut }, operation).then(() => { previewingOriginal = false; render(); }));
   }
 }
 
-function switchTab(requested: Tab) {
+function switchTab(requested: Tab, usedShortcut = false) {
   if (tab === requested) return;
+  trackSessionOnce('tab_switch:' + requested + ':' + (usedShortcut ? '1' : '0'), { feature: 'tab_switch', target: requested, outcome: 'command_acknowledged', used_shortcut: usedShortcut });
   captureTabScroll();
   pendingTabScrollRestore = tabScrollPositions[requested] ?? { top: 0, left: 0 };
   tab = requested;
@@ -2885,11 +2987,15 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     const c = comments.find(cc => cc.id === msg.commentId);
     if (c) { tab = 'changes'; viewingCommentId = msg.commentId; editingCommentId = null; commentMode = false; render(); }
   }
+  if (msg.type === 'SHORTCUT_ACTION') {
+    if (pipPinned && !isPip) return;
+    trackShortcutActionFromPage(msg);
+  }
   // The floating opener shares the tab id with its PiP child; only the child
   // handles the command so one shortcut produces one capture.
   if (msg.type === 'REQUEST_SCREENSHOT') {
     if (pipPinned && !isPip) return;
-    void runInspectorAction(takeScreenshot());
+    void runInspectorAction(takeScreenshot(beginInspectorOperation(), true));
   }
   // The page-side CSS export shortcut reports its clipboard result here, because
   // the page cannot send analytics itself.
@@ -2899,7 +3005,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   }
   if (msg.type === 'OPEN_COMMENT_FOR_SELECTED') {
     if (!info) return;
-    startComment();
+    startComment(!!msg.fromShortcut);
     setTimeout(() => {
       const ta = root.querySelector<HTMLTextAreaElement>('[data-dm-comment-input]');
       if (ta) ta.focus();
@@ -2909,7 +3015,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg.type === 'SWITCH_TAB') {
     const requested = msg.tab as Tab | undefined;
     if (requested && (requested === 'layers' || requested === 'design' || requested === 'changes')) {
-      switchTab(requested);
+      switchTab(requested, !!msg.fromShortcut);
     }
   }
   if (msg.type === 'STATE_UPDATE') {
@@ -2981,16 +3087,16 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     void runInspectorAction(refreshMcpStatus());
   }
   if (msg.type === 'REQUEST_SCREENSHOT') {
-    requestScreenshotDebounced();
+    requestScreenshotDebounced(true);
   }
   if (msg.type === 'CLOSE_PANEL') {
-    closePanelFromShortcut();
+    closePanelFromShortcut(!!msg.fromShortcut);
   }
   if (msg.type === 'TOGGLE_TOKENS') {
-    toggleTokensDrawer();
+    toggleTokensDrawer(!!msg.fromShortcut);
   }
   if (msg.type === 'TOGGLE_ORIGINAL_PREVIEW') {
-    toggleOriginalPreview();
+    toggleOriginalPreview(undefined, undefined, !!msg.fromShortcut);
   }
 });
 
@@ -11345,6 +11451,7 @@ function setupDelegation() {
       const savedScroll = tabScrollPositions[newTab];
       if (savedScroll !== undefined) pendingTabScrollRestore = savedScroll;
       tab = newTab;
+      trackSessionOnce('tab_switch:' + newTab + ':0', { feature: 'tab_switch', target: newTab, outcome: 'command_acknowledged', used_shortcut: false });
       if (newTab === 'layers') {
         runInspectorAction(refreshDomTree(operation).then(() => scrollSelectedLayerIntoView()));
       } else if (newTab === 'changes') {
@@ -11377,11 +11484,11 @@ function setupDelegation() {
           break;
         }
         case 'inspector-reload': if (IS_SAFARI) location.reload(); break;
-        case 'select-parent': runInspectorAction(selectParent(operation)); break;
-        case 'select-child': runInspectorAction(selectChild(operation)); break;
+        case 'select-parent': runInspectorAction(selectParent(operation, false)); break;
+        case 'select-child': runInspectorAction(selectChild(operation, false)); break;
         case 'toggle-inspect': {
           if (commentMode || pageUnavailable || pageNavigating || fileAccessBlocked || pageSealed) break;
-          void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: !inspecting }, operation).then(res => {
+          void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: !inspecting, analyticsUsedShortcut: false }, operation).then(res => {
             if (typeof res.inspecting !== 'boolean') return;
             inspecting = res.inspecting;
             render();
@@ -11515,12 +11622,14 @@ function setupDelegation() {
             'dm-overlay-padding-color': overlayPaddingColor,
           });
           runInspectorAction(send({ type: 'SP_SET_INSPECTOR_COLORS', hover: inspectorHoverColor, select: inspectorSelectColor }, operation));
+          trackSettingChange('overlay_colors', undefined, 'reset');
           render();
           break;
         }
         case 'set-a11y-category': {
           const next = actionBtn.dataset.dmCat;
           if (next === 'auto' || next === 'large' || next === 'normal' || next === 'graphics') {
+            if (next !== a11yCategory) trackSettingChange('contrast_category', next);
             a11yCategory = next;
             browser.storage?.local?.set?.({ 'dm-a11y-category': a11yCategory });
             contrastSettingsOpen = false;
@@ -11531,6 +11640,7 @@ function setupDelegation() {
         case 'set-a11y-level': {
           const next = actionBtn.dataset.dmLevel;
           if (next === 'AA' || next === 'AAA') {
+            if (next !== a11yLevel) trackSettingChange('contrast_level', next);
             a11yLevel = next;
             browser.storage?.local?.set?.({ 'dm-a11y-level': a11yLevel });
             render();
@@ -11687,7 +11797,7 @@ function setupDelegation() {
           break;
         }
         case 'show-shortcuts':
-          if (helpOpen) trackFeature({ feature: 'help', outcome: 'attempt', target: 'shortcuts' });
+          trackFeature({ feature: 'help', outcome: 'attempt', target: 'shortcuts', trigger: helpOpen ? 'help' : 'settings' });
           shortcutsOpen = true;
           if (!IS_SAFARI && !browserCommandsLoaded) {
             browser.runtime.sendMessage({ type: 'SP_GET_BROWSER_COMMANDS' }).then((res: any) => {
@@ -11803,12 +11913,13 @@ function setupDelegation() {
             LAUNCH_SURFACE_KEY,
           ]);
           showCaptureToast('success', 'Settings reset to defaults');
+          trackSettingChange('all', undefined, 'reset');
           render();
           break;
         }
         // Tokens / Design system panel
         case 'open-tokens':
-          openTokensDrawer(operation);
+          openTokensDrawer(operation, false);
           break;
         case 'toggle-matching-layers':
           void runInspectorAction(toggleMatchingLayers((actionBtn as HTMLInputElement).checked, operation));
@@ -11996,7 +12107,7 @@ function setupDelegation() {
           break;
         }
         case 'toggle-freeze': {
-          runInspectorAction(send({ type: 'SP_TOGGLE_FREEZE' }, operation).then(res => {
+          runInspectorAction(send({ type: 'SP_TOGGLE_FREEZE', analyticsUsedShortcut: false }, operation).then(res => {
             animationsFrozen = !!res.frozen;
             render();
           }));
@@ -12338,7 +12449,9 @@ function setupDelegation() {
     // Theme setting buttons
     const themeBtn = target.closest<HTMLElement>('[data-dm-theme]');
     if (themeBtn) {
-      theme = themeBtn.dataset.dmTheme as Theme;
+      const next = themeBtn.dataset.dmTheme as Theme;
+      if (next !== theme) trackSettingChange('theme', next);
+      theme = next;
       resolveTheme();
       browser.storage?.local?.set?.({ 'dm-theme': theme });
       render();
@@ -12347,7 +12460,12 @@ function setupDelegation() {
 
     const launchBtn = target.closest<HTMLElement>('[data-dm-launch-surface]');
     if (launchBtn && launchCapabilities.floating) {
-      launchSurface = supportedLaunchSurface(parseLaunchSurface(launchBtn.dataset.dmLaunchSurface), launchCapabilities);
+      const next = supportedLaunchSurface(parseLaunchSurface(launchBtn.dataset.dmLaunchSurface), launchCapabilities);
+      if (next !== launchSurface) {
+        const val = next === 'side-panel' ? 'side_panel' : next === 'picture-in-picture' ? 'picture_in_picture' : 'floating';
+        trackSettingChange('launch_surface', val);
+      }
+      launchSurface = next;
       browser.storage?.local?.set?.({ [LAUNCH_SURFACE_KEY]: launchSurface });
       render();
       return;
@@ -12359,6 +12477,7 @@ function setupDelegation() {
       const next = mcpModeBtn.dataset.dmMcpMode as McpMode;
       if (next !== mcpMode) {
         mcpMode = next;
+        trackSettingChange('mcp_mode', mcpMode);
         browser.storage?.local?.set?.({ 'dm-mcp-mode': mcpMode });
         // Tell the content script to swap transports.
         runInspectorAction(send({ type: 'SP_RECONFIGURE_TRANSPORT' }, operation));
@@ -12370,7 +12489,9 @@ function setupDelegation() {
     // Color format buttons
     const colorFormatBtn = target.closest<HTMLElement>('[data-dm-color-format]');
     if (colorFormatBtn) {
-      colorFormat = colorFormatBtn.dataset.dmColorFormat as ColorFormat;
+      const next = colorFormatBtn.dataset.dmColorFormat as ColorFormat;
+      if (next !== colorFormat) trackSettingChange('color_format', next);
+      colorFormat = next;
       browser.storage?.local?.set?.({ 'dm-color-format': colorFormat });
       render();
       return;
@@ -12379,7 +12500,9 @@ function setupDelegation() {
     // Capture mode buttons
     const captureModeBtn = target.closest<HTMLElement>('[data-dm-capture-mode]');
     if (captureModeBtn) {
-      captureMode = captureModeBtn.dataset.dmCaptureMode as CaptureMode;
+      const next = captureModeBtn.dataset.dmCaptureMode as CaptureMode;
+      if (next !== captureMode) trackSettingChange('capture_mode', next);
+      captureMode = next;
       browser.storage?.local?.set?.({ 'dm-capture-mode': captureMode });
       render();
       return;
@@ -12389,7 +12512,9 @@ function setupDelegation() {
     // browser.storage.onChanged, so writing it is the whole propagation.
     const customCursorBtn = target.closest<HTMLElement>('[data-dm-custom-cursor]');
     if (customCursorBtn) {
-      customCursor = customCursorBtn.dataset.dmCustomCursor === 'on';
+      const next = customCursorBtn.dataset.dmCustomCursor === 'on';
+      if (next !== customCursor) trackSettingChange('custom_cursor', next ? 'on' : 'off');
+      customCursor = next;
       browser.storage?.local?.set?.({ 'dm-custom-cursor': customCursor });
       render();
       return;
@@ -12401,6 +12526,7 @@ function setupDelegation() {
     if (inputUnitBtn) {
       const next = inputUnitBtn.dataset.dmInputUnit as 'px' | 'rem';
       if (next === 'px' || next === 'rem') {
+        if (next !== inputUnit) trackSettingChange('input_unit', next);
         inputUnit = next;
         browser.storage?.local?.set?.({ 'dm-input-unit': inputUnit });
         render();
@@ -15080,9 +15206,10 @@ function setupDelegation() {
       }
       if (key === 'nudge-amount') {
         const n = parseFloat(settingInput.value);
-        if (isFinite(n) && n > 0) {
+        if (isFinite(n) && n > 0 && n !== nudgeAmount) {
           nudgeAmount = n;
           browser.storage?.local?.set?.({ 'dm-nudge-amount': nudgeAmount });
+          scheduleNudgeSettingAnalytics(nudgeAmount);
         }
         settingInput.value = String(nudgeAmount);
         return;
@@ -15091,6 +15218,7 @@ function setupDelegation() {
         inspectorHoverColor = settingInput.value;
         browser.storage?.local?.set?.({ 'dm-inspector-hover-color': inspectorHoverColor });
         runInspectorAction(send({ type: 'SP_SET_INSPECTOR_COLORS', hover: inspectorHoverColor, select: inspectorSelectColor }));
+        trackSessionOnce('setting:overlay_colors:edit', { feature: 'setting_change', outcome: 'state', setting: 'overlay_colors', action: 'edit' });
         settingInput.previousElementSibling!.textContent = inspectorHoverColor.toUpperCase();
         return;
       }
@@ -15098,6 +15226,7 @@ function setupDelegation() {
         inspectorSelectColor = settingInput.value;
         browser.storage?.local?.set?.({ 'dm-inspector-select-color': inspectorSelectColor });
         runInspectorAction(send({ type: 'SP_SET_INSPECTOR_COLORS', hover: inspectorHoverColor, select: inspectorSelectColor }));
+        trackSessionOnce('setting:overlay_colors:edit', { feature: 'setting_change', outcome: 'state', setting: 'overlay_colors', action: 'edit' });
         settingInput.previousElementSibling!.textContent = inspectorSelectColor.toUpperCase();
         return;
       }
@@ -15106,12 +15235,14 @@ function setupDelegation() {
         // Content script subscribes to browser.storage.onChanged for the
         // band colours so a write here triggers a live repaint there.
         browser.storage?.local?.set?.({ 'dm-overlay-margin-color': overlayMarginColor });
+        trackSessionOnce('setting:overlay_colors:edit', { feature: 'setting_change', outcome: 'state', setting: 'overlay_colors', action: 'edit' });
         render();
         return;
       }
       if (key === 'paddingColor') {
         overlayPaddingColor = settingInput.value;
         browser.storage?.local?.set?.({ 'dm-overlay-padding-color': overlayPaddingColor });
+        trackSessionOnce('setting:overlay_colors:edit', { feature: 'setting_change', outcome: 'state', setting: 'overlay_colors', action: 'edit' });
         render();
         return;
       }
@@ -15405,6 +15536,8 @@ function setupDelegation() {
         const step = current.unit ? (e.shiftKey ? nudgeAmount : 1) : (e.shiftKey ? 1 : 0.1);
         const value = Math.max(0, Math.round((current.num + (e.key === 'ArrowUp' ? step : -step)) * 100) / 100) + current.unit;
         propInput.value = value;
+        const nudgeAction = e.shiftKey ? 'shift_nudge' : 'step_1';
+        trackSessionOnce('nudge:' + nudgeAction, { feature: 'nudge', outcome: 'command_acknowledged', action: nudgeAction, used_shortcut: true });
         runInspectorAction(applyStyle(propName, value));
         return;
       }
@@ -15469,6 +15602,8 @@ function setupDelegation() {
         if (fillOpacityMatch) { commitFillOpacityPct(String(rounded)); return; }
         propInput.value = String(rounded);
         const val = unit ? rounded + unit : String(rounded);
+        const nudgeAction = e.shiftKey ? 'shift_nudge' : 'step_1';
+        trackSessionOnce('nudge:' + nudgeAction, { feature: 'nudge', outcome: 'command_acknowledged', action: nudgeAction, used_shortcut: true });
         runInspectorAction(applyStyle(propName, val));
         return;
       }
@@ -15936,7 +16071,7 @@ document.addEventListener('keydown', (e) => {
   // Redo fallback for Ctrl/Cmd+Y (standard Ctrl/Cmd+Shift+Z and Undo use registerShortcut below).
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'y') {
     e.preventDefault();
-    void runInspectorAction(redoAction());
+    void runInspectorAction(redoAction(beginInspectorOperation(), true));
     return;
   }
 
@@ -15944,7 +16079,11 @@ document.addEventListener('keydown', (e) => {
   // dots and drop back to hover — the page never receives this keydown when
   // the panel has focus, so without the message the orange select box lingers.
   if (e.key === 'Escape') {
-    if (info) { info = null; hoverInfo = null; runInspectorAction(send({ type: 'SP_DESELECT' })); render(); return; }
+    if (info) {
+      info = null; hoverInfo = null;
+      trackSessionOnce('layer_step:deselect:1', { feature: 'layer_step', action: 'deselect', outcome: 'command_acknowledged', used_shortcut: true });
+      runInspectorAction(send({ type: 'SP_DESELECT' })); render(); return;
+    }
   }
 
   // Arrow keys in layers tab
@@ -15982,59 +16121,59 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ── Init ── */
-registerShortcut('tab-layers', () => { switchTab('layers'); });
-registerShortcut('tab-design', () => { switchTab('design'); });
-registerShortcut('tab-changes', () => { switchTab('changes'); });
+registerShortcut('tab-layers', () => { switchTab('layers', true); });
+registerShortcut('tab-design', () => { switchTab('design', true); });
+registerShortcut('tab-changes', () => { switchTab('changes', true); });
 registerShortcut('toggle-inspect', () => {
   if (commentMode) return;
-  void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: !inspecting }).then(res => {
+  void runInspectorAction(send({ type: 'SP_SET_INSPECT', on: !inspecting, analyticsUsedShortcut: true }).then(res => {
     if (typeof res?.inspecting === 'boolean') { inspecting = res.inspecting; render(); }
   }));
 });
 registerShortcut('add-annotation', () => {
   if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
-  startComment();
+  startComment(true);
   setTimeout(() => {
     const ta = root.querySelector<HTMLTextAreaElement>('[data-dm-comment-input]');
     if (ta) ta.focus();
   }, 30);
 });
-registerShortcut('region-comment', () => { startRegionComment(); });
+registerShortcut('region-comment', () => { startRegionComment(true); });
 registerShortcut('freeze-animations', () => {
-  void runInspectorAction(send({ type: 'SP_TOGGLE_FREEZE' }).then(res => {
+  void runInspectorAction(send({ type: 'SP_TOGGLE_FREEZE', analyticsUsedShortcut: true }).then(res => {
     if (typeof res?.frozen === 'boolean') animationsFrozen = res.frozen;
     render();
   }));
 });
-registerShortcut('undo', () => { void runInspectorAction(undoAction()); });
-registerShortcut('redo', () => { void runInspectorAction(redoAction()); });
+registerShortcut('undo', () => { void runInspectorAction(undoAction(beginInspectorOperation(), true)); });
+registerShortcut('redo', () => { void runInspectorAction(redoAction(beginInspectorOperation(), true)); });
 registerShortcut('delete-element', () => {
   if (commentMode || awaitingRegionDraw) return;
   const hasSingle = !!info && classifyTag((info.tagName || '').toLowerCase()) !== 'page';
   if (!hasSingle && multiSelectIds.length === 0) return;
-  void runInspectorAction(domAction('delete'));
+  void runInspectorAction(domAction('delete', beginInspectorOperation(), true));
 });
 registerShortcut('duplicate-element', () => {
   if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
-  void runInspectorAction(domAction('duplicate'));
+  void runInspectorAction(domAction('duplicate', beginInspectorOperation(), true));
 });
 registerShortcut('toggle-visibility', () => {
   if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
-  void runInspectorAction(toggleLayerVisibility(info.id).then(() => refreshChanges()));
+  void runInspectorAction(toggleLayerVisibility(info.id, beginInspectorOperation(), true).then(() => refreshChanges()));
 });
 registerShortcut('select-parent', () => {
   if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
-  void runInspectorAction(selectParent());
+  void runInspectorAction(selectParent(beginInspectorOperation(), true));
 });
 registerShortcut('select-child', () => {
   if (commentMode || !info || classifyTag((info.tagName || '').toLowerCase()) === 'page') return;
-  void runInspectorAction(selectChild());
+  void runInspectorAction(selectChild(beginInspectorOperation(), true));
 });
-registerShortcut('open-tokens', () => { toggleTokensDrawer(); });
-registerShortcut('toggle-original', () => { toggleOriginalPreview(); });
-registerShortcut('screenshot', () => { requestScreenshotDebounced(); });
+registerShortcut('open-tokens', () => { toggleTokensDrawer(true); });
+registerShortcut('toggle-original', () => { toggleOriginalPreview(undefined, undefined, true); });
+registerShortcut('screenshot', () => { requestScreenshotDebounced(true); });
 if (!IS_SAFARI) {
-  registerShortcut('toggle-design-mode', () => { closePanelFromShortcut(); });
+  registerShortcut('toggle-design-mode', () => { closePanelFromShortcut(true); });
 }
 // dm_changes_export: the CSS export shortcut. Reported once, with the clipboard
 // result (the copy is the handoff), whether it was pressed in the panel or on the page.
@@ -16042,6 +16181,7 @@ function trackCssExport(ok: boolean, error_code: 'clipboard_denied' | 'unavailab
   trackFeature({
     feature: 'export', format: 'css', outcome: ok ? 'clipboard_completed' : 'clipboard_failed',
     change_count_bucket: changeCountBucket(siteChangeCount()), page_scheme: pageSchemeFromUrl(boundPageUrl),
+    used_shortcut: true,
     ...(ok ? {} : { reason: 'rejected', error_code }),
   });
 }

@@ -46,6 +46,7 @@ test('z-index arrow stepping does not truncate invalid drafts or expressions', (
     const writes: unknown[][] = [];
     runInNewContext(js, { operation: beginInspectorOperation(), beginInspectorOperation, runInspectorAction, isNumeric: true, propName: 'zIndex', propInput: {value: raw}, unit: '', nudgeAmount: 10, fillOpacityMatch: null,
       e: {key: 'ArrowUp', shiftKey: false, preventDefault() {}}, isNonNegativeNumericProp: () => false,
+      trackSessionOnce() {},
       applyStyle: (...args: unknown[]) => writes.push(args) });
     assert.deepEqual(writes, expected === null ? [] : [['zIndex', expected]]);
   }

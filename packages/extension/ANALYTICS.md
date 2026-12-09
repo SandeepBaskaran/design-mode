@@ -114,12 +114,18 @@ Stable semantic names at the panel hooks map `feature` to `event`:
 | help | `dm_help` |
 | matching_layers | `dm_matching_layers` |
 | media | `dm_media` |
+| tab_switch | `dm_tab_switch` |
+| tokens_open | `dm_tokens_open` |
+| layer_step | `dm_layer_step` |
+| nudge | `dm_nudge` |
+| setting_change | `dm_setting_change` |
 
 Outcome remains a separate property; names do not imply success.
 
 - `feature`: inspect, style, text, dom, comment, export, screenshot, undo, redo,
   send_to_agent, send_to_agent_blocked, setup_popup, panel_state, mcp_state,
-  copy_prompt, annotate, token_edit, computed_css, help, matching_layers, media.
+  copy_prompt, annotate, token_edit, computed_css, help, matching_layers, media,
+  tab_switch, tokens_open, layer_step, nudge, setting_change.
 - `outcome`: command_acknowledged, failure, state, clipboard_completed,
   clipboard_failed, download_initiated, download_failed. `attempt` is used only
   by `dm_annotate` (a start) and `dm_help` (a click). `dm_setup_popup` uses
@@ -136,10 +142,21 @@ Outcome remains a separate property; names do not imply success.
   `matching_layers`).
 - Optional `action`: open, copy, download (distinguishes `dm_computed_css` open vs
   copy, and `dm_media` download vs copy); edit, resolve, reopen (for
-  `dm_comment_update`).
+  `dm_comment_update`); freeze, preview, replay, force (for `dm_motion_preview`);
+  parent, child, visibility, deselect (for `dm_layer_step`); step_1,
+  shift_nudge (for `dm_nudge`); edit, reset (for `dm_setting_change`); close
+  (for `dm_panel_state` shortcut close).
+- Optional `used_shortcut`: boolean (`true` or `false`) indicating whether a
+  shortcut-eligible action or navigation was triggered via keyboard shortcut vs
+  UI click.
+- Optional `setting` and allow-listed `value` (for `dm_setting_change`):
+  `theme`, `color_format`, `input_unit`, `nudge_amount` (`small`/`default`/`medium`/`large`),
+  `custom_cursor`, `launch_surface`, `capture_mode`, `overlay_colors`,
+  `contrast_category`, `contrast_level`, `mcp_mode`, and `all` (`action: reset`).
+  Custom colour hex strings and raw numeric values are never sent.
 - Optional `trigger`: toolbar or setup_popup (for `dm_send_to_agent` and
-  `dm_send_to_agent_blocked`), so a send that worked after the popup is a plain
-  filter on one event.
+  `dm_send_to_agent_blocked`), and help or settings (for `dm_help` shortcuts),
+  so a send that worked after the popup is a plain filter on one event.
 - Optional `step` (for `dm_setup_popup` step_action): connect_cloud,
   copy_terminal_command, copy_mcp_config, copy_agent_command, reconnect, recheck,
   switch_to_local, switch_to_cloud. These are the popup's own action ids.
@@ -158,7 +175,8 @@ Outcome remains a separate property; names do not imply success.
 - Optional `kind`: element, region (for `dm_annotate`).
 - Optional `scope`: root, theme, component (for `dm_token_edit`).
 - Optional `target`: shortcuts, copy_diagnostics, file_access_settings, readme,
-  privacy, issues, email, back (for `dm_help`).
+  privacy, issues, email, back (for `dm_help`); layers, design, changes (for
+  `dm_tab_switch`).
 - Optional `media`: svg, image, video, audio, background (for `dm_media`).
 - `browser`: `safari`, `firefox`, or `chrome` (from build-time target flags).
   `browser_vendor`: `Apple`, `Mozilla`, or `Google`.
@@ -192,8 +210,14 @@ download initiation/failure refers only to the anchor click; there is no observe
 save-to-disk completion, cancellation, or post-click failure. Other clipboard and
 file-save paths are not comprehensively instrumented. Hooks also cover MCP state
 transitions (sent once a state has held for five seconds), blocked
-send-to-agent friction, the setup popup and blocked panel screens. They do not observe arbitrary clicks or content-script
-keyboard-only actions. Annotation start, save and cancel are recorded on `dm_annotate`; comment edits and
+send-to-agent friction, the setup popup and blocked panel screens, and explicit
+settings changes (`dm_setting_change`, debounced where numeric). Page-side keyboard
+shortcuts forward bounded execution notices to the panel so shortcut vs UI usage
+(`used_shortcut`) is measured uniformly without content scripts sending analytics.
+High-frequency navigation/nudge events (`dm_tab_switch`, `dm_tokens_open`,
+`dm_layer_step`, `dm_nudge`, and `dm_panel_state` shortcut close) are
+deduplicated once per action and input method per session. Arbitrary pointer
+clicks outside command/navigation paths remain uninstrumented. Annotation start, save and cancel are recorded on `dm_annotate`; comment edits and
 resolves on `dm_comment_update`. Client-side validation rejections
 outside these command paths are not comprehensively instrumented. Event coverage
 is intentionally narrow; do not infer absence of friction from absence of events.

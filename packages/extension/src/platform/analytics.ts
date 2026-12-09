@@ -39,6 +39,9 @@ export type AnalyticsEvent = {
   change_count_bucket?: string;
   section?: string;
   motion_trigger?: string;
+  used_shortcut?: boolean;
+  setting?: string;
+  value?: string;
   step?: string;
   trigger?: string;
   resolved_via?: string;
@@ -58,6 +61,8 @@ const eventNames: Readonly<Record<string, string>> = Object.freeze({
   panel_state: 'dm_panel_state',
   preset: 'dm_preset', layout_guide: 'dm_layout_guide', preview_original: 'dm_preview_original',
   batch_apply: 'dm_batch_apply', motion_preview: 'dm_motion_preview',
+  tab_switch: 'dm_tab_switch', tokens_open: 'dm_tokens_open', layer_step: 'dm_layer_step',
+  nudge: 'dm_nudge', setting_change: 'dm_setting_change',
 });
 const features = Object.keys(eventNames);
 const outcomes = ['attempt', 'command_acknowledged', 'clipboard_completed', 'clipboard_failed', 'download_initiated', 'download_failed', 'failure', 'state', 'shown', 'step_action', 'resolved', 'dismissed', 'completed', 'cancelled', 'blocked'];
@@ -66,7 +71,7 @@ const reasons = ['unavailable', 'rejected', 'offline', 'waiting_for_agent', 'bus
 const panelReasons = ['file_access', 'page_unavailable', 'restricted_url'];
 const modes = ['local', 'cloud', 'self-hosted'];
 const states = ['offline', 'running', 'connected', 'on', 'off'];
-const actions = ['open', 'copy', 'download', 'delete', 'duplicate', 'move-up', 'move-down', 'reorder', 'wrap', 'unwrap', 'insert', 'text', 'html', 'edit', 'resolve', 'reopen', 'save', 'apply', 'replay', 'preview', 'force'];
+const actions = ['open', 'copy', 'download', 'delete', 'duplicate', 'move-up', 'move-down', 'reorder', 'wrap', 'unwrap', 'insert', 'text', 'html', 'edit', 'resolve', 'reopen', 'save', 'apply', 'replay', 'preview', 'force', 'freeze', 'parent', 'child', 'visibility', 'deselect', 'reset', 'close', 'step_1', 'shift_nudge'];
 const kinds = ['element', 'region'];
 const sections = ['position', 'layout', 'appearance', 'typography', 'fill', 'stroke', 'effects', 'motion', 'layout_guide'];
 const motionTriggers = ['hover', 'press', 'focus', 'appear', 'loop', 'scroll'];
@@ -139,8 +144,8 @@ export const SETUP_POPUP_STEPS = [
   'reconnect', 'recheck', 'switch_to_local', 'switch_to_cloud',
 ] as const;
 const resolvedVia = ['auto_recheck', 'send_button'];
-// Where a Send to Agent click came from: the toolbar button or the setup popup's own Send button.
-const triggers = ['toolbar', 'setup_popup'];
+// Where a Send to Agent click or Shortcuts popover open came from.
+const triggers = ['toolbar', 'setup_popup', 'help', 'settings'];
 export const SETUP_POPUP_MAX_MS = 1_800_000;
 export const DROPPED_COUNT_MAX = 1000;
 // Whole milliseconds, rounded to the nearest second and clamped to 0..30 min,
@@ -164,8 +169,25 @@ const errorCodes = [
 ];
 const changeCountBuckets = ['0', '1', '2-5', '6-20', '20+'];
 const scopes = ['root', 'theme', 'component'];
-const targets = ['shortcuts', 'copy_diagnostics', 'file_access_settings', 'readme', 'privacy', 'issues', 'email', 'back'];
+const targets = ['shortcuts', 'copy_diagnostics', 'file_access_settings', 'readme', 'privacy', 'issues', 'email', 'back', 'layers', 'design', 'changes'];
 const medias = ['svg', 'image', 'video', 'audio', 'background'];
+const settingNames = [
+  'theme', 'color_format', 'input_unit', 'nudge_amount', 'custom_cursor',
+  'launch_surface', 'capture_mode', 'overlay_colors', 'contrast_category',
+  'contrast_level', 'mcp_mode', 'all',
+];
+const settingValues = [
+  'system', 'dark', 'light',
+  'hex', 'rgba', 'hsl',
+  'px', 'rem',
+  'clipboard', 'download', 'both',
+  'side_panel', 'floating', 'picture_in_picture',
+  'on', 'off',
+  'default', 'small', 'medium', 'large',
+  'auto', 'normal', 'graphics',
+  'AA', 'AAA',
+  'local', 'cloud', 'self-hosted',
+];
 
 export function parseAnalyticsConfig(value: unknown): AnalyticsConfig | null {
   if (!value || typeof value !== 'object') return null;
@@ -269,6 +291,14 @@ export function changeCountBucket(count: unknown): string {
   if (n <= 5) return '2-5';
   if (n <= 20) return '6-20';
   return '20+';
+}
+
+export function nudgeAmountBucket(amount: unknown): 'small' | 'default' | 'medium' | 'large' {
+  const n = typeof amount === 'number' && Number.isFinite(amount) && amount > 0 ? amount : 10;
+  if (n === 10) return 'default';
+  if (n < 10) return 'small';
+  if (n <= 20) return 'medium';
+  return 'large';
 }
 
 function propCategory(prop: string): string {
@@ -395,6 +425,9 @@ export function boundedEvent(value: unknown): AnalyticsEvent | null {
   if (changeCountBuckets.includes(e.change_count_bucket || '')) result.change_count_bucket = e.change_count_bucket;
   if (sections.includes(e.section || '')) result.section = e.section;
   if (motionTriggers.includes(e.motion_trigger || '')) result.motion_trigger = e.motion_trigger;
+  if (typeof e.used_shortcut === 'boolean') result.used_shortcut = e.used_shortcut;
+  if (settingNames.includes(e.setting || '')) result.setting = e.setting;
+  if (settingValues.includes(e.value || '')) result.value = e.value;
   return result;
 }
 
@@ -407,6 +440,7 @@ export const messageFeatures: Readonly<Record<string, string>> = Object.freeze({
   SP_SAVE_PRESET: 'preset', SP_APPLY_PRESET: 'preset', SP_SET_LAYOUT_GUIDES: 'layout_guide',
   SP_PREVIEW_ORIGINAL: 'preview_original', SP_BATCH_APPLY_CHANGE: 'batch_apply',
   SP_PREVIEW_ANIMATION: 'motion_preview', SP_REPLAY_APPEAR: 'motion_preview', SP_FORCE_STATE: 'motion_preview',
+  SP_TOGGLE_FREEZE: 'motion_preview',
 });
 
 type Environment = { language?: unknown; brands?: readonly { brand: string }[]; timeZone?: unknown; userAgent?: unknown };

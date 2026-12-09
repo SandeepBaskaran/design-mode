@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ANALYTICS_DISTINCT_ID_KEY, ANALYTICS_SCHEMA_VERSION, createAnalytics, environmentProperties, messageFeatures } from './analytics.ts';
+import { ANALYTICS_DISTINCT_ID_KEY, ANALYTICS_SCHEMA_VERSION, createAnalytics, environmentProperties, messageFeatures, nudgeAmountBucket } from './analytics.ts';
 
 const config = { host: 'https://analytics.invalid', key: 'phc_local_test_only' };
 const names: Record<string, string> = {
@@ -13,6 +13,8 @@ const names: Record<string, string> = {
   matching_layers: 'dm_matching_layers', media: 'dm_media', setup_popup: 'dm_setup_popup', panel_state: 'dm_panel_state',
   preset: 'dm_preset', layout_guide: 'dm_layout_guide', preview_original: 'dm_preview_original',
   batch_apply: 'dm_batch_apply', motion_preview: 'dm_motion_preview',
+  tab_switch: 'dm_tab_switch', tokens_open: 'dm_tokens_open', layer_step: 'dm_layer_step',
+  nudge: 'dm_nudge', setting_change: 'dm_setting_change',
 };
 for (const firefox of [false, true]) {
   test(`${firefox ? 'Firefox' : 'Chrome'}: semantic names, bounded payload, consent upgrade and revoke`, async () => {
@@ -133,4 +135,26 @@ test('failure events carry error_code, and a fixed diagnostic description only w
   assert.deepEqual(Object.keys(p).filter(k => k.startsWith('error')).sort(), ['error_code', 'error_message']);
   assert.deepEqual(Object.keys(received[1].properties).filter(k => k.startsWith('error')), ['error_code']);
   assert.equal(JSON.stringify(received).includes('private'), false);
+});
+
+test('shortcut, navigation, and settings events stay strictly allowlisted with no raw hex or free text', async () => {
+  const received: any[] = [];
+  const analytics = createAnalytics(config, {
+    firefox: false, manifest: { version: '3.3.1' }, readConsent: async () => undefined,
+    permissions: async () => ({}), environment: () => ({}),
+    fetch: async (_: unknown, init?: RequestInit) => { received.push(JSON.parse(init!.body as string)); return new Response(); },
+  });
+  await analytics.capture({ feature: 'dom', outcome: 'command_acknowledged', action: 'delete', used_shortcut: true });
+  await analytics.capture({ feature: 'tab_switch', outcome: 'command_acknowledged', target: 'changes', used_shortcut: 'yes' });
+  await analytics.capture({ feature: 'setting_change', outcome: 'state', setting: 'overlay_colors', action: 'edit', value: '#ff00ff' });
+  await analytics.capture({ feature: 'setting_change', outcome: 'state', setting: 'nudge_amount', value: nudgeAmountBucket(16) });
+  await analytics.capture({ feature: 'nudge', outcome: 'command_acknowledged', action: 'shift_nudge', used_shortcut: true });
+
+  assert.equal(received[0].properties.used_shortcut, true);
+  assert.equal('used_shortcut' in received[1].properties, false);
+  assert.equal(received[2].properties.setting, 'overlay_colors');
+  assert.equal('value' in received[2].properties, false);
+  assert.equal(JSON.stringify(received[2]).includes('ff00ff'), false);
+  assert.deepEqual([received[3].properties.setting, received[3].properties.value], ['nudge_amount', 'medium']);
+  assert.deepEqual([received[4].event, received[4].properties.action, received[4].properties.used_shortcut], ['dm_nudge', 'shift_nudge', true]);
 });
