@@ -97,8 +97,9 @@ function isOverlayLike(el: HTMLElement): boolean {
 }
 // Enter region draw mode; on release stash the region and tell the panel to
 // open its comment composer (shared by the SP message and the shortcut).
-function beginRegionDraw() {
+function beginRegionDraw(fromShortcut = false) {
   if (!canEditRoute()) return;
+  if (fromShortcut) notifyPanel('SHORTCUT_ACTION', { shortcut: 'region-comment', ok: true });
   clearPendingRegionBox(); // drop any leftover box from a prior, uncommitted draw
   startRegionDraw((region) => {
     if (region) { pendingRegion = region; notifyPanel('REGION_DRAWN', {}); }
@@ -1046,11 +1047,18 @@ function clearSelectionToHover() {
   notifyPanel('ELEMENT_DESELECTED', {});
 }
 
-function runHistoryAction(type: 'UNDO' | 'REDO'): boolean {
+function runHistoryAction(type: 'UNDO' | 'REDO', fromShortcut = false): boolean {
   if (!(type === 'REDO' ? redoStack : undoStack).length) return false;
   handleContentMessage({ type }, {}, response => {
     notifyPanel('CHANGES_UPDATE', response);
     notifyPanel('STATE_UPDATE', getFullState());
+    if (fromShortcut) {
+      notifyPanel('SHORTCUT_ACTION', {
+        shortcut: type === 'UNDO' ? 'undo' : 'redo',
+        ok: response?.ok !== false && !response?.error,
+        ...(response?.error ? { error: response.error } : {}),
+      });
+    }
   });
   return true;
 }
@@ -1061,7 +1069,7 @@ function onHistoryKeyDown(event: KeyboardEvent) {
   if (!redoStack.length) return;
   event.preventDefault();
   event.stopPropagation();
-  runHistoryAction('REDO');
+  runHistoryAction('REDO', true);
 }
 
 function selectParentElement(): ElementInfo | null {
@@ -1114,7 +1122,7 @@ function toggleElementVisibility(elementId: string) {
   return true;
 }
 
-function deleteSelectedElements(ids: string[]) {
+function deleteSelectedElements(ids: string[], fromShortcut = false) {
   restoreOriginalPreview();
   const command = deleteElements(ids);
   if (!command) return;
@@ -1126,6 +1134,7 @@ function deleteSelectedElements(ids: string[]) {
   getChangesPayload().then(p => notifyPanel('CHANGES_UPDATE', {
     ...p, undoCount: undoStack.length, redoCount: redoStack.length,
   })).catch(() => {});
+  if (fromShortcut) notifyPanel('SHORTCUT_ACTION', { shortcut: 'delete-element', ok: true });
 }
 
 function registerAllShortcuts() {
@@ -1133,11 +1142,13 @@ function registerAllShortcuts() {
     if (isInspectActive()) disableInspect();
     else enableInspect((i: ElementInfo) => onElementSelected(i));
     notifyPanel('STATE_UPDATE', getFullState());
+    notifyPanel('SHORTCUT_ACTION', { shortcut: 'toggle-inspect', ok: true });
   });
   registerShortcut('freeze-animations', () => {
     toggleFreeze();
     notifyPanel('STATE_UPDATE', getFullState());
     notifyPanel('ANIMATION_STATE', { payload: getAnimationState() });
+    notifyPanel('SHORTCUT_ACTION', { shortcut: 'freeze-animations', ok: true });
   });
   registerShortcut('deselect', () => {
     if (isRegionDrawActive() || pendingRegion) {
@@ -1147,30 +1158,32 @@ function registerAllShortcuts() {
       notifyPanel('REGION_CANCELLED', {});
       return;
     }
+    const hadSelection = isMultiSelectActive() || hasExplicitSelection();
     if (isMultiSelectActive()) disableMultiSelect();
     else clearSelectionToHover();
     notifyPanel('STATE_UPDATE', getFullState());
+    if (hadSelection) notifyPanel('SHORTCUT_ACTION', { shortcut: 'deselect', ok: true });
   });
   registerShortcut('screenshot', () => {
     notifyPanel('REQUEST_SCREENSHOT', {});
   });
   if (!IS_SAFARI) {
     registerShortcut('toggle-design-mode', () => {
-      notifyPanel('CLOSE_PANEL', {});
+      notifyPanel('CLOSE_PANEL', { fromShortcut: true });
     });
   }
   registerShortcut('undo', () => {
-    runHistoryAction('UNDO');
+    runHistoryAction('UNDO', true);
   });
   registerShortcut('redo', () => {
-    runHistoryAction('REDO');
+    runHistoryAction('REDO', true);
   });
   registerShortcut('delete-element', () => {
     if (isRegionDrawActive()) return;
     const ids = isMultiSelectActive()
       ? getMultiSelectIds()
       : (hasExplicitSelection() && getSelectedElementId() ? [getSelectedElementId()!] : []);
-    if (ids.length > 0) deleteSelectedElements(ids);
+    if (ids.length > 0) deleteSelectedElements(ids, true);
   });
   registerShortcut('duplicate-element', () => {
     const sid = getSelectedElementId();
@@ -1182,6 +1195,7 @@ function registerAllShortcuts() {
     getChangesPayload().then(p => notifyPanel('CHANGES_UPDATE', {
       ...p, undoCount: undoStack.length, redoCount: redoStack.length,
     })).catch(() => {});
+    notifyPanel('SHORTCUT_ACTION', { shortcut: 'duplicate-element', ok: true });
   });
   registerShortcut('toggle-visibility', () => {
     const sid = getSelectedElementId();
@@ -1190,20 +1204,21 @@ function registerAllShortcuts() {
     getChangesPayload().then(p => notifyPanel('CHANGES_UPDATE', {
       ...p, undoCount: undoStack.length, redoCount: redoStack.length,
     })).catch(() => {});
+    notifyPanel('SHORTCUT_ACTION', { shortcut: 'toggle-visibility', ok: true });
   });
   registerShortcut('select-parent', () => {
     if (!hasExplicitSelection()) return;
-    selectParentElement();
+    if (selectParentElement()) notifyPanel('SHORTCUT_ACTION', { shortcut: 'select-parent', ok: true });
   });
   registerShortcut('select-child', () => {
     if (!hasExplicitSelection()) return;
-    selectChildElement();
+    if (selectChildElement()) notifyPanel('SHORTCUT_ACTION', { shortcut: 'select-child', ok: true });
   });
   registerShortcut('open-tokens', () => {
-    notifyPanel('TOGGLE_TOKENS', {});
+    notifyPanel('TOGGLE_TOKENS', { fromShortcut: true });
   });
   registerShortcut('toggle-original', () => {
-    notifyPanel('TOGGLE_ORIGINAL_PREVIEW', {});
+    notifyPanel('TOGGLE_ORIGINAL_PREVIEW', { fromShortcut: true });
   });
   registerShortcut('export-css', () => {
     void ensureActiveRoute().then(() => renderSiteExportText('css')).then(css => copyToClipboard(css))
@@ -1215,11 +1230,11 @@ function registerAllShortcuts() {
   registerShortcut('add-annotation', () => {
     const sid = getSelectedElementId();
     if (!sid || !hasExplicitSelection()) return;
-    notifyPanel('OPEN_COMMENT_FOR_SELECTED', { elementId: sid });
+    notifyPanel('OPEN_COMMENT_FOR_SELECTED', { elementId: sid, fromShortcut: true });
   });
   // Alt+Shift+R — drag a freeform rectangle to comment on a region of the page
   // that isn't tied to a single element.
-  registerShortcut('region-comment', () => { beginRegionDraw(); });
+  registerShortcut('region-comment', () => { beginRegionDraw(true); });
   // Alt+1 / Alt+2 / Alt+3 — jump to a side-panel tab without reaching
   // for the mouse. The panel owns its own `tab` state; we just emit
   // an inbound SWITCH_TAB message and the panel handler updates +
@@ -1228,13 +1243,13 @@ function registerAllShortcuts() {
   // keyboard-shortcuts.ts), so users typing in a form field don't
   // accidentally tab-jump.
   registerShortcut('tab-layers', () => {
-    notifyPanel('SWITCH_TAB', { tab: 'layers' });
+    notifyPanel('SWITCH_TAB', { tab: 'layers', fromShortcut: true });
   });
   registerShortcut('tab-design', () => {
-    notifyPanel('SWITCH_TAB', { tab: 'design' });
+    notifyPanel('SWITCH_TAB', { tab: 'design', fromShortcut: true });
   });
   registerShortcut('tab-changes', () => {
-    notifyPanel('SWITCH_TAB', { tab: 'changes' });
+    notifyPanel('SWITCH_TAB', { tab: 'changes', fromShortcut: true });
   });
 }
 

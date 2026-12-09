@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
-import { ANALYTICS_SCHEMA_VERSION, boundedEvent, changeCountBucket, commandOutcome, messageFeatures, pageSchemeFromUrl, styleAnalytics, styleAnalyticsList, thrownFailure } from '../platform/analytics.ts';
+import { ANALYTICS_SCHEMA_VERSION, boundedEvent, changeCountBucket, commandOutcome, messageFeatures, nudgeAmountBucket, pageSchemeFromUrl, styleAnalytics, styleAnalyticsList, thrownFailure } from '../platform/analytics.ts';
 
 const source = readFileSync(new URL('./sidepanel.ts', import.meta.url), 'utf8');
 const content = readFileSync(new URL('../content/index.ts', import.meta.url), 'utf8');
@@ -70,6 +70,20 @@ describe('schema 6 retains schema-5 event counting', () => {
     await ok.context.send({ type: 'SP_APPLY_STYLE', property: 'width', value: '2px' });
     assert.deepEqual(plain(failing.events).map((e: any) => [e.outcome, e.error_code]), [['command_acknowledged', undefined], ['failure', 'empty_selection']]);
   });
+
+  it('forwards analyticsUsedShortcut to used_shortcut without leaking it on the runtime message', async () => {
+    const sent: any[] = [];
+    const h = sender();
+    const origSend = h.context.browser.runtime.sendMessage;
+    h.context.browser.runtime.sendMessage = async (msg: any) => { sent.push(msg); return origSend(msg); };
+    await h.context.send({ type: 'SP_UNDO', analyticsUsedShortcut: true });
+    await h.context.send({ type: 'SP_DOM_ACTION', action: 'delete', elementId: 'e', analyticsUsedShortcut: false });
+    await h.context.send({ type: 'SP_TOGGLE_FREEZE', analyticsUsedShortcut: true });
+    assert.equal(h.events[0].used_shortcut, true);
+    assert.equal(h.events[1].used_shortcut, false);
+    assert.deepEqual([h.events[2].feature, h.events[2].action, h.events[2].used_shortcut], ['motion_preview', 'freeze', true]);
+    assert.ok(sent.every(m => !('analyticsUsedShortcut' in m)));
+  });
 });
 
 describe('dm_mcp_state debounce', () => {
@@ -118,11 +132,11 @@ describe('dm_changes_export reports the clipboard result', () => {
     run(slice + '\nglobalThis.cssExport = trackCssExport;', context);
     return { events, toasts, sent, context, press: () => shortcut!() };
   }
-  it('panel shortcut: a silent SP_EXPORT, then one clipboard_completed with format css', async () => {
+  it('panel shortcut: a silent SP_EXPORT, then one clipboard_completed with format css and used_shortcut true', async () => {
     const e = exporter();
     await e.press();
     assert.equal(e.sent[0].silentAnalytics, true);
-    assert.deepEqual(plain(e.events), [{ feature: 'export', format: 'css', outcome: 'clipboard_completed', change_count_bucket: '2-5', page_scheme: 'localhost' }]);
+    assert.deepEqual(plain(e.events), [{ feature: 'export', format: 'css', outcome: 'clipboard_completed', change_count_bucket: '2-5', page_scheme: 'localhost', used_shortcut: true }]);
     assert.equal(boundedEvent(e.events[0])?.format, 'css');
   });
   it('a refused clipboard is clipboard_failed with a reason and code; a failed export is unavailable', async () => {
@@ -137,5 +151,64 @@ describe('dm_changes_export reports the clipboard result', () => {
   it('the page-side shortcut reports its clipboard result to the panel, which sends the event', () => {
     assert.match(content, /registerShortcut\('export-css'[\s\S]{0,400}notifyPanel\('CSS_EXPORT_RESULT', \{ ok \}\)/);
     assert.match(source, /msg\.type === 'CSS_EXPORT_RESULT'\) \{\s+if \(pipPinned && !isPip\) return;\s+trackCssExport\(!!msg\.ok\);/);
+  });
+});
+
+describe('session-deduped shortcut navigation, page shortcuts, and settings telemetry', () => {
+  const slice = source.slice(
+    source.indexOf('let activeAnnotateUsedShortcut'),
+    source.indexOf('function closePanelFromShortcut'),
+  );
+  function harness() {
+    const events: any[] = [];
+    const timers: Array<{ at: number; fn: () => void; id: number }> = [];
+    let now = 0; let next = 1;
+    const context: any = {
+      Set, boundPageUrl: 'https://app.example.com/', pageSchemeFromUrl, nudgeAmountBucket, commandOutcome,
+      trackFeature: (e: unknown) => events.push(e),
+      setTimeout: (fn: () => void, ms: number) => { const id = next++; timers.push({ at: now + ms, fn, id }); return id; },
+      clearTimeout: (id: number) => { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); },
+    };
+    run(slice + '\nglobalThis.api = { trackSessionOnce, trackSettingChange, scheduleNudgeSettingAnalytics, trackShortcutActionFromPage };', context);
+    const advance = (ms: number) => {
+      now += ms;
+      for (const t of timers.filter(item => item.at <= now)) { timers.splice(timers.indexOf(t), 1); t.fn(); }
+    };
+    return { events, api: context.api, advance };
+  }
+
+  it('tracks session-once navigation and page-side shortcut actions without double-counting', () => {
+    const h = harness();
+    h.api.trackShortcutActionFromPage({ shortcut: 'delete-element' });
+    h.api.trackShortcutActionFromPage({ shortcut: 'undo', ok: true });
+    h.api.trackShortcutActionFromPage({ shortcut: 'select-parent' });
+    h.api.trackShortcutActionFromPage({ shortcut: 'select-parent' });
+    h.api.trackSessionOnce('nudge:shift_nudge', { feature: 'nudge', outcome: 'command_acknowledged', action: 'shift_nudge', used_shortcut: true });
+    h.api.trackSessionOnce('nudge:shift_nudge', { feature: 'nudge', outcome: 'command_acknowledged', action: 'shift_nudge', used_shortcut: true });
+    assert.deepEqual(plain(h.events), [
+      { feature: 'dom', action: 'delete', outcome: 'command_acknowledged', used_shortcut: true, page_scheme: 'https' },
+      { feature: 'undo', outcome: 'command_acknowledged', used_shortcut: true, page_scheme: 'https' },
+      { feature: 'layer_step', action: 'parent', outcome: 'command_acknowledged', used_shortcut: true, page_scheme: 'https' },
+      { feature: 'nudge', outcome: 'command_acknowledged', action: 'shift_nudge', used_shortcut: true },
+    ]);
+  });
+
+  it('debounces nudge_amount and keeps settings values bounded', () => {
+    const h = harness();
+    h.api.scheduleNudgeSettingAnalytics(2);
+    h.api.scheduleNudgeSettingAnalytics(24);
+    assert.equal(h.events.length, 0);
+    h.advance(800);
+    h.api.trackSettingChange('overlay_colors', undefined, 'reset');
+    assert.deepEqual(plain(h.events), [
+      { feature: 'setting_change', outcome: 'state', setting: 'nudge_amount', value: 'large', action: 'edit' },
+      { feature: 'setting_change', outcome: 'state', setting: 'overlay_colors', action: 'reset' },
+    ]);
+  });
+
+  it('every page-side shortcut forwards an event or state update to the panel', () => {
+    for (const action of ['toggle-inspect', 'freeze-animations', 'deselect', 'undo', 'redo', 'delete-element', 'duplicate-element', 'toggle-visibility', 'select-parent', 'select-child', 'open-tokens', 'toggle-original', 'add-annotation', 'region-comment', 'tab-layers', 'tab-design', 'tab-changes']) {
+      assert.match(content, new RegExp(`registerShortcut\\('${action}'[\\s\\S]{0,650}notifyPanel\\(`), action);
+    }
   });
 });

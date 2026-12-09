@@ -125,11 +125,20 @@ command_acknowledged/failure, clipboard and download or state outcomes, bounded
 friction reasons, MCP mode and state when applicable, the browser package (`chrome`, `firefox` or `safari`; Edge, Brave and Arc use the Chrome package), validated
 browser language, Intl timezone, and `navigator.userAgent` (`$raw_user_agent`, bounded to 512 printable ASCII characters) when available,
 extension version, schema version 6, `extension` surface, and a best-effort distribution label.
-Event names describe the action (for example `dm_style_edit`, `dm_send_to_agent`)
-rather than the generic `dm_feature`; outcomes remain separate. Style edits may
+Event names describe the action (for example `dm_style_edit`, `dm_send_to_agent`, `dm_setting_change`, `dm_tab_switch`)
+rather than the generic `dm_feature`; outcomes remain separate. Shortcut-eligible
+actions (both in the panel and on the page, including `delete`, `duplicate`,
+`undo`, `redo`, `inspect`, `annotate`, `screenshot`, `export`, `toggle-original`,
+`motion_preview`, `tab_switch`, `tokens_open`, `layer_step`, `nudge`, and
+`Alt+D` panel close) may include `used_shortcut` (`true` or `false`) and a
+bounded action/target enum (for example `step_1` vs `shift_nudge`, `parent` vs
+`child`, or the active tab name). High-frequency navigation/nudge events are
+deduplicated once per action and input method per session. Style edits may
 include an allow-listed CSS property name and a category such as typography,
 spacing, layout, colour, border, effects, position or sizing. They never include
-the CSS value. Text edits may say whether the edit was plain text or HTML. DOM
+the CSS value. Settings updates (`dm_setting_change`) record only allow-listed
+setting keys and discrete option enums (or a coarse `nudge_amount` bucket),
+never custom overlay hex colours, free-text URLs or raw numbers. Text edits may say whether the edit was plain text or HTML. DOM
 edits may name the action, such as delete, duplicate or reorder. Export events
 may name the format and a bucketed change count (`0`, `1`, `2-5`, `6-20`,
 `20+`). Failures may include an allow-listed error code and a page scheme such
