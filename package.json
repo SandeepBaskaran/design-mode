@@ -45,12 +45,12 @@
     "node": ">=18.0.0"
   },
   "dependencies": {
-    "sass": "^1.108.2",
+    "sass": "^1.109.0",
     "zod": "3.25.76"
   },
   "devDependencies": {
-    "playwright": "^1.65.2",
-    "web-ext": "^10.8.0"
+    "playwright": "^1.66.0",
+    "web-ext": "^10.10.0"
   },
   "overrides": {
     "zod": "$zod",
