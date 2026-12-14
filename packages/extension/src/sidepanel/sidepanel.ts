@@ -7702,7 +7702,7 @@ function mcpStatusDisplay(): { dotStyle: string; textColor: string; label: strin
         ? (mcpCloudToken
             ? 'Cloud relay unreachable. Refresh to retry, or check the server URL + token below.'
             : 'No cloud token yet. Click Connect to Cloud below.')
-        : 'MCP not running. Start the server with `npm start --prefix packages/mcp-local`, then refresh.',
+        : 'MCP not running. Start the server with `npx -y @design-mode/mcp-local`, then refresh.',
     };
   }
   if (mcpState === 'running') {
@@ -7843,7 +7843,7 @@ function renderStickyBottom(): string {
   else if (!hasChanges) sendTitle = 'No changes to send.';
   else if (mcpState === 'offline') sendTitle = 'Not connected to an agent yet — click to finish setup here. Nothing is sent until it is.';
   else if (mcpState === 'running') sendTitle = 'No coding agent is connected yet — click to finish setup here. Nothing is sent until one is.';
-  const copyTitle = previewingOriginal ? 'Disable “Preview original” first.' : !hasChanges ? 'No changes to copy.' : 'Copy changes from every route on this site, including collapsed groups';
+  const copyTitle = previewingOriginal ? 'Disable “Preview original” first.' : !hasChanges ? 'No changes to copy.' : 'Copy an ordered Markdown prompt for the whole session (with file:line pointers, diffs, tokens, and comments)';
   const copyS = 'flex:1;padding:8px 12px;border-radius:8px;font-size:11px;font-weight:500;font-family:inherit;display:flex;align-items:center;justify-content:center;gap:5px;' +
     (copyDis ? 'background:var(--dm-btn-bg-disabled);border:1px solid var(--dm-btn-border-disabled);color:var(--dm-text-dim);cursor:default;opacity:0.5;pointer-events:none;' : 'background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);color:var(--dm-text-secondary);cursor:pointer;');
   // pointer-events:auto on the disabled send button so hover/title still
@@ -10534,7 +10534,7 @@ function renderMcpServerCard(sS: string, sT: string, lS: string, activeBtn: stri
     // and Chrome would reject value="https://…" as non-numeric.
     body = '<div style="display:flex;justify-content:space-between;align-items:center;"><span style="' + lS + '">WebSocket Port</span><input id="dm-mcp-ws-port" type="number" class="dm-input" data-dm-setting="wsPort" value="' + escapeAttr(String(mcpPort)) + '" style="width:80px;text-align:right;"/></div>' +
       '<div style="display:flex;justify-content:space-between;align-items:center;"><span style="' + lS + '">Auto-connect</span><input id="dm-mcp-auto-connect" type="checkbox" data-dm-setting="autoConnect"' + (mcpAutoConnect ? ' checked' : '') + ' style="accent-color:var(--dm-accent);"/></div>' +
-      '<div style="font-size:9px;color:var(--dm-text-dimmer);margin-top:4px;line-height:1.4;">Port and auto-connect are stored locally. Run <code style="font-family:SF Mono,monospace;">npm start</code> in <code style="font-family:SF Mono,monospace;">packages/mcp-local</code> to bring up the bridge.</div>';
+      '<div style="font-size:9px;color:var(--dm-text-dimmer);margin-top:4px;line-height:1.4;">Port and auto-connect are stored locally. Run <code style="font-family:SF Mono,monospace;">npx -y @design-mode/mcp-local</code> (or let your MCP client launch it) to bring up the bridge.</div>';
   } else {
     // Cloud + self-hosted share the same UI; only the URL field is
     // editable in self-hosted mode.

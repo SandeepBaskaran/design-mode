@@ -57,15 +57,25 @@ export function sendSetupStep(m: Pick<SendSetupModel, 'mode' | 'state' | 'status
   return m.hasToken ? 'reconnect' : 'connect-cloud';
 }
 
-export const LOCAL_REPO_PLACEHOLDER = '/path/to/design-mode';
+export const LOCAL_NPX_PACKAGE = '@design-mode/mcp-local';
 
 export function localMcpCommand(): string {
-  return 'claude mcp add design-mode -- npm start --prefix ' + LOCAL_REPO_PLACEHOLDER + '/packages/mcp-local';
+  return 'claude mcp add design-mode -- npx -y ' + LOCAL_NPX_PACKAGE;
 }
 
 export function localMcpConfig(): string {
   return JSON.stringify({
-    mcpServers: { 'design-mode': { command: 'npm', args: ['start'], cwd: LOCAL_REPO_PLACEHOLDER + '/packages/mcp-local' } },
+    mcpServers: { 'design-mode': { command: 'npx', args: ['-y', LOCAL_NPX_PACKAGE] } },
+  }, null, 2);
+}
+
+export function localCodexConfig(): string {
+  return '[mcp_servers.design-mode]\ncommand = "npx"\nargs = ["-y", "' + LOCAL_NPX_PACKAGE + '"]';
+}
+
+export function localOpencodeConfig(): string {
+  return JSON.stringify({
+    mcp: { 'design-mode': { type: 'local', command: ['npx', '-y', LOCAL_NPX_PACKAGE] } },
   }, null, 2);
 }
 
@@ -131,16 +141,19 @@ export function renderSendSetupDialog(m: SendSetupModel, deps: SendSetupDeps): s
     title = 'Start the local Design Mode server';
     intro = 'Local mode talks to a small server on your computer (port ' + m.localPort + '), and it isn’t running. Nothing was sent.';
     body =
-      p('Run this once in a terminal to register the server with Claude Code. Replace ' + code(LOCAL_REPO_PLACEHOLDER) + ' with the folder where you cloned Design Mode.') +
+      p('Run this once in a terminal to register the standalone server (' + code(LOCAL_NPX_PACKAGE) + ') with Claude Code — no repo clone required.') +
       copyBlock('Terminal command', m.localCommand, m.localCommand, 'copy_terminal_command') +
       stepList([
-        'Start your agent. It launches the server for you.',
+        'Start your agent. It launches the server for you via <b>npx</b>.',
         'Press <b>Re-check</b> below. This window turns green when the server is up.',
       ]) +
-      '<details style="font-size:11px;color:var(--dm-text-secondary);"><summary style="cursor:pointer;color:var(--dm-text);">Using another agent?</summary>' +
+      '<details style="font-size:11px;color:var(--dm-text-secondary);"><summary style="cursor:pointer;color:var(--dm-text);">Using another agent (Cursor, Codex, OpenCode)?</summary>' +
       '<div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">' +
-      p('Add this to your agent’s MCP settings instead.') +
-      copyBlock('MCP config', m.mcpConfigDisplay, m.mcpConfig, 'copy_mcp_config') + '</div></details>' +
+      p('Add this to Cursor / Windsurf / Claude Desktop MCP settings, or use the Codex / OpenCode snippets below.') +
+      copyBlock('MCP config (Cursor / Claude Desktop / Windsurf)', m.mcpConfigDisplay, m.mcpConfig, 'copy_mcp_config') +
+      copyBlock('Codex (.codex/config.toml)', localCodexConfig(), localCodexConfig(), 'copy_mcp_config') +
+      copyBlock('OpenCode (opencode.json)', localOpencodeConfig(), localOpencodeConfig(), 'copy_mcp_config') +
+      '</div></details>' +
       switchMode('cloud', 'Use Cloud instead (nothing to run locally)');
   } else if (step === 'reconnect') {
     title = 'Reconnect this tab';

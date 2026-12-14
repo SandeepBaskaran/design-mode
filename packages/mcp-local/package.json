@@ -1,31 +1,48 @@
 {
   "name": "@design-mode/mcp-local",
-  "version": "3.3.1",
+  "version": "3.3.2",
+  "private": false,
   "description": "Local MCP companion server — bridges the Design Mode extension to coding agents over a localhost WebSocket.",
   "license": "MIT",
-  "bin": {
-    "design-mode-mcp": "./dist/bin/cli.js"
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SandeepBaskaran/design-mode.git",
+    "directory": "packages/mcp-local"
   },
-  "main": "dist/index.js",
+  "bin": {
+    "design-mode-mcp": "dist/bin/cli.cjs"
+  },
+  "files": [
+    "dist/bin/cli.cjs",
+    "dist/THIRD-PARTY-NOTICES.txt",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "dev": "tsx watch src/bin/cli.ts",
-    "build": "NODE_OPTIONS='--max-old-space-size=4096' tsc",
+    "build": "NODE_OPTIONS='--max-old-space-size=4096' tsc && node build.mjs",
     "start": "npx tsx src/bin/cli.ts",
+    "prepack": "npm run build",
     "test": "tsx --test --test-concurrency=1 test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
-  "dependencies": {
+  "devDependencies": {
     "@design-mode/shared": "*",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@posthog/mcp": "^1.10.0",
+    "@types/node": "^22.20.7",
+    "@types/ws": "^8.18.2",
+    "esbuild": "0.28.2",
     "posthog-node": "^6.3.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.0",
     "ws": "^8.23.1",
     "zod": "3.25.76"
   },
-  "devDependencies": {
-    "@types/node": "^22.20.7",
-    "@types/ws": "^8.18.2",
-    "tsx": "^4.23.15",
-    "typescript": "^5.7.0"
+  "publishConfig": {
+    "access": "public"
   }
 }

@@ -5,9 +5,10 @@
 import { getOrAssignId, getElementById, getElementRect, generateSelector, getBreadcrumbs, getComputedStyleSubset } from './helpers';
 import { getAuthoredVarsForElement, getAuthoredShadowVars, type PropToken, type ShadowVarInfo } from './token-engine';
 import { inspectAuthoredSizing, unknownDimension, type AuthoredDimension } from './authored-sizing';
-import { showHover, hideHover, showSelect, updateSelectPosition, isOverlayElement } from './overlays';
-import { isMultiSelectActive, enableMultiSelect, disableMultiSelect, toggleSelection, getSelectedIds } from './multi-select';
-import { showAxisGuides, hideAxisGuides, showDistance, hideDistance, showPairwiseDistances, showResizeDots, repositionResizeDots, armMoveDrag, isResizing } from './measure-guides';
+import { showHover, hideHover, showSelect, hideSelect, updateSelectPosition, isOverlayElement } from './overlays';
+import { isMultiSelectActive, enableMultiSelect, disableMultiSelect, toggleSelection, getSelectedIds, setMultiSelectOverlaysVisible } from './multi-select';
+import { showAxisGuides, hideAxisGuides, showDistance, hideDistance, showPairwiseDistances, showResizeDots, repositionResizeDots, armMoveDrag, isResizing, clearMeasureOverlays } from './measure-guides';
+import { clearComputedLayoutOverlay } from './computed-layout-overlay';
 import { baseCursor, restoreBaseCursor } from './custom-cursor';
 import { measureChildGap } from './child-gap';
 import { hasDirectText } from '../rich-text-preservation';
@@ -312,6 +313,14 @@ export function enableInspect(cb: SelectionCallback) {
   document.addEventListener('mouseout', handleMouseOut, true);
   document.addEventListener('mousedown', handleMouseDown, true);
   document.addEventListener('click', handleClick, true);
+  setMultiSelectOverlaysVisible(true);
+  if (selectedId) {
+    const el = getElementById(selectedId);
+    if (el) {
+      showSelect(el);
+      showResizeDots(el);
+    }
+  }
 }
 
 export function disableInspect() {
@@ -323,14 +332,20 @@ export function disableInspect() {
   document.removeEventListener('mousedown', handleMouseDown, true);
   document.removeEventListener('click', handleClick, true);
   hideHover();
+  hideSelect();
+  clearMeasureOverlays();
+  setMultiSelectOverlaysVisible(false);
+  clearComputedLayoutOverlay();
   lastHoveredId = null;
   if (hoverDebounceTimer) { clearTimeout(hoverDebounceTimer); hoverDebounceTimer = null; }
+  try { browser.runtime.sendMessage({ type: 'ELEMENT_HOVERED_INFO', payload: null }); } catch {}
 }
 
 export function isInspectActive() { return active; }
 
 // Keep selection overlay in sync on scroll/resize
 function refreshSelection() {
+  if (!active) return;
   repositionResizeDots();
   if (!selectedId) return;
   const el = getElementById(selectedId);

@@ -29,6 +29,7 @@ type ResizeCommit = (elementId: string, width: string, height: string, before: {
 let resizeCommit: ResizeCommit | null = null;
 let resizing = false;
 let cancelResize: (() => void) | null = null;
+let cancelMove: (() => void) | null = null;
 export function isResizing() { return resizing; }
 export function setResizeCommitHandler(fn: ResizeCommit) { resizeCommit = fn; }
 
@@ -503,9 +504,13 @@ export function armMoveDrag(anchor: HTMLElement, members: HTMLElement[], preview
     }
     driver?.onMove(ev);
   };
-  const onUp = () => {
+  const cleanup = () => {
     document.removeEventListener('mousemove', onMove, true);
     document.removeEventListener('mouseup', onUp, true);
+    cancelMove = null;
+  };
+  const onUp = () => {
+    cleanup();
     if (!started) return;
     driver?.onUp();
     // Suppress the trailing click — otherwise the inspector's click handler
@@ -519,6 +524,11 @@ export function armMoveDrag(anchor: HTMLElement, members: HTMLElement[], preview
     };
     window.addEventListener('click', suppress, true);
     setTimeout(() => window.removeEventListener('click', suppress, true), 0);
+  };
+  cancelMove?.();
+  cancelMove = () => {
+    cleanup();
+    if (started) driver?.onCancel();
   };
   document.addEventListener('mousemove', onMove, true);
   document.addEventListener('mouseup', onUp, true);
@@ -622,6 +632,19 @@ function startMove(anchor: HTMLElement, members: HTMLElement[], previewId: strin
       if (entries.length && moveCommit) moveCommit(entries);
       repositionResizeDots();
     },
+    onCancel() {
+      if (movePreviewRaf) cancelAnimationFrame(movePreviewRaf);
+      movePreviewRaf = 0;
+      pendingMovePreview = null;
+      setOverlayTransitions(true);
+      hideAxisGuides();
+      hideAlignGuides();
+      for (const s of states) {
+        s.el.style.removeProperty('left');
+        s.el.style.removeProperty('top');
+        if (s.promoted) s.el.style.removeProperty('position');
+      }
+    },
   };
 }
 
@@ -668,9 +691,19 @@ function paintSegments(layer: HTMLDivElement, seg: DistanceSegments) {
 
 // ── Teardown ──
 
+export function clearMeasureOverlays() {
+  cancelResize?.();
+  cancelMove?.();
+  hideAxisGuides();
+  hideAlignGuides();
+  hideDistance();
+  hideResizeDots();
+}
+
 export function teardownMeasureGuides() {
   teardown = true;
   cancelResize?.();
+  cancelMove?.();
   resizeDotsForId = null;
   [axisLayer, alignLayer, distanceLayer, dotsLayer].forEach(l => l?.remove());
   axisLayer = alignLayer = distanceLayer = dotsLayer = null;

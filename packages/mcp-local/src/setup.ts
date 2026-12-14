@@ -9,8 +9,11 @@ import { parseJsonc } from './jsonc.js';
 export const DEFAULT_WS_PORT = 9960;
 export const MCP_SERVER_KEY = 'design-mode';
 
-export type AgentId = 'claude-code' | 'cursor';
+export type AgentId = 'claude-code' | 'cursor' | 'codex' | 'opencode';
 export type FileAction = 'create' | 'update' | 'unchanged' | 'collision';
+export type ConfigFormat = 'mcpServers' | 'codex-toml' | 'opencode-json';
+
+export const NPX_PACKAGE_NAME = '@design-mode/mcp-local';
 
 export interface AgentTarget {
   id: AgentId;
@@ -18,6 +21,7 @@ export interface AgentTarget {
   mcpRelative: string;
   workflowRelative: string;
   includeStdioType: boolean;
+  configFormat: ConfigFormat;
 }
 
 export const PROJECT_AGENTS: AgentTarget[] = [
@@ -27,6 +31,7 @@ export const PROJECT_AGENTS: AgentTarget[] = [
     mcpRelative: '.mcp.json',
     workflowRelative: '.claude/commands/design-mode.md',
     includeStdioType: true,
+    configFormat: 'mcpServers',
   },
   {
     id: 'cursor',
@@ -34,6 +39,23 @@ export const PROJECT_AGENTS: AgentTarget[] = [
     mcpRelative: '.cursor/mcp.json',
     workflowRelative: '.cursor/commands/design-mode.md',
     includeStdioType: true,
+    configFormat: 'mcpServers',
+  },
+  {
+    id: 'codex',
+    label: 'Codex',
+    mcpRelative: '.codex/config.toml',
+    workflowRelative: '.codex/prompts/design-mode.md',
+    includeStdioType: false,
+    configFormat: 'codex-toml',
+  },
+  {
+    id: 'opencode',
+    label: 'OpenCode',
+    mcpRelative: 'opencode.json',
+    workflowRelative: '.opencode/commands/design-mode.md',
+    includeStdioType: false,
+    configFormat: 'opencode-json',
   },
 ];
 
@@ -42,6 +64,7 @@ export interface SetupCliOptions {
   agents: AgentId[];
   cliPath: string;
   nodePath: string;
+  npx?: boolean;
   apply: boolean;
   yes: boolean;
   force: boolean;
@@ -93,7 +116,8 @@ export interface DoctorReport {
   issues: string[];
 }
 
-const AGENT_IDS: AgentId[] = ['claude-code', 'cursor'];
+const AGENT_IDS: AgentId[] = ['claude-code', 'cursor', 'codex', 'opencode'];
+const DEFAULT_ALL_AGENTS: AgentId[] = ['claude-code', 'cursor'];
 
 export function workflowMarkdown(): string {
   return SETUP_WORKFLOW_MARKDOWN;
@@ -111,6 +135,7 @@ export function parseSetupArgs(argv: string[], defaults: {
   const agents: AgentId[] = [];
   let cliPath = defaults.defaultCliPath ?? '';
   let nodePath = defaults.execPath ?? process.execPath;
+  let npx = false;
   let apply = false;
   let yes = false;
   let force = false;
@@ -131,12 +156,13 @@ export function parseSetupArgs(argv: string[], defaults: {
     else if (arg === '--yes' || arg === '-y') yes = true;
     else if (arg === '--force') force = true;
     else if (arg === '--dry-run') dryRun = true;
+    else if (arg === '--npx') npx = true;
     else if (arg === '--project') projectRoot = next();
     else if (arg === '--cli') cliPath = next();
     else if (arg === '--node') nodePath = next();
     else if (arg === '--agent') {
       const raw = next();
-      if (raw === 'all') agents.push(...AGENT_IDS);
+      if (raw === 'all') agents.push(...DEFAULT_ALL_AGENTS);
       else agents.push(parseAgentId(raw));
     } else {
       throw new Error(`Unknown setup option: ${arg}`);
@@ -148,6 +174,7 @@ export function parseSetupArgs(argv: string[], defaults: {
     agents: uniqueAgents(agents),
     cliPath,
     nodePath,
+    npx,
     apply,
     yes,
     force,
@@ -185,7 +212,9 @@ export function parseDoctorArgs(argv: string[], defaults: {
 export function parseAgentId(raw: string): AgentId {
   if (raw === 'claude-code' || raw === 'claude') return 'claude-code';
   if (raw === 'cursor') return 'cursor';
-  throw new Error(`Unsupported agent: ${raw}. Choose claude-code or cursor.`);
+  if (raw === 'codex') return 'codex';
+  if (raw === 'opencode' || raw === 'open-code') return 'opencode';
+  throw new Error(`Unsupported agent: ${raw}. Choose claude-code, cursor, codex, or opencode.`);
 }
 
 function uniqueAgents(agents: AgentId[]): AgentId[] {
@@ -195,11 +224,13 @@ function uniqueAgents(agents: AgentId[]): AgentId[] {
 export function resolveBuiltCliPath(fromScriptPath: string): string {
   const script = path.resolve(fromScriptPath);
   const dir = path.dirname(script);
-  const candidates = [
-    path.join(dir, 'cli.js'),
-    path.resolve(dir, '..', '..', 'dist', 'bin', 'cli.js'),
-    path.resolve(dir, '..', 'dist', 'bin', 'cli.js'),
-  ];
+  const preferCjs = path.basename(script).endsWith('.cjs');
+  const names = preferCjs ? ['cli.cjs', 'cli.js'] : ['cli.js', 'cli.cjs'];
+  const candidates = names.flatMap((name) => [
+    path.join(dir, name),
+    path.resolve(dir, '..', '..', 'dist', 'bin', name),
+    path.resolve(dir, '..', 'dist', 'bin', name),
+  ]);
   for (const candidate of candidates) {
     if (isExistingRegularFile(candidate)) return fs.realpathSync(candidate);
   }
@@ -247,7 +278,7 @@ export function assertSafeProjectRoot(projectRoot: string, homeDir = os.homedir(
   if (real === realHome) {
     throw new Error('Refusing to use the home directory as a project root');
   }
-  for (const name of ['.claude', '.cursor']) {
+  for (const name of ['.claude', '.cursor', '.codex', '.opencode']) {
     if (real === path.join(realHome, name)) {
       throw new Error('Refusing to treat an agent config directory as a project root');
     }
@@ -295,13 +326,96 @@ export function assertWritablePath(root: string, absPath: string): void {
   }
 }
 
-export function mcpServerEntry(nodePath: string, cliPath: string, includeStdioType: boolean): Record<string, unknown> {
-  const entry: Record<string, unknown> = {
-    command: nodePath,
-    args: [cliPath],
-  };
+export function mcpServerEntry(
+  nodePath: string,
+  cliPath: string,
+  includeStdioType: boolean,
+  useNpx = false,
+): Record<string, unknown> {
+  const entry: Record<string, unknown> = useNpx
+    ? { command: 'npx', args: ['-y', NPX_PACKAGE_NAME] }
+    : { command: nodePath, args: [cliPath] };
   if (includeStdioType) entry.type = 'stdio';
   return entry;
+}
+
+export function mergeCodexToml(
+  existingRaw: string | null,
+  command: string,
+  args: string[],
+  force: boolean,
+): { next: string; action: FileAction; reason?: string } {
+  const desiredSection = `[mcp_servers.${MCP_SERVER_KEY}]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
+  if (!existingRaw) {
+    return { next: desiredSection, action: 'create' };
+  }
+  const normalized = existingRaw.replace(/^\uFEFF/, '');
+  const headerRe = new RegExp(`^\\[mcp_servers\\.(?:"${MCP_SERVER_KEY}"|${MCP_SERVER_KEY})\\][ \\t]*$`, 'm');
+  const match = headerRe.exec(normalized);
+  if (!match) {
+    const trimmed = normalized.trimEnd();
+    return {
+      next: trimmed ? `${trimmed}\n\n${desiredSection}` : desiredSection,
+      action: 'update',
+    };
+  }
+  const start = match.index;
+  const afterHeader = start + match[0].length;
+  const nextSectionRel = normalized.slice(afterHeader).search(/\n\[/);
+  const end = nextSectionRel >= 0 ? afterHeader + nextSectionRel + 1 : normalized.length;
+  const existingSection = `${normalized.slice(start, end).trimEnd()}\n`;
+  if (existingSection === desiredSection) {
+    return { next: existingRaw, action: 'unchanged' };
+  }
+  if (!force) {
+    return {
+      next: existingRaw,
+      action: 'collision',
+      reason: `Existing [mcp_servers.${MCP_SERVER_KEY}] TOML entry differs. Re-run with --force to replace it after a backup.`,
+    };
+  }
+  const before = normalized.slice(0, start);
+  const after = normalized.slice(end).replace(/^\n+/, '');
+  const next = `${before}${desiredSection}${after ? `\n${after}` : ''}`;
+  return { next, action: 'update' };
+}
+
+export function mergeOpencodeConfig(
+  existing: Record<string, unknown> | null,
+  commandArray: string[],
+  force: boolean,
+): { next: Record<string, unknown>; action: FileAction; reason?: string } {
+  const base = existing ? { ...existing } : {};
+  const mcpRaw = base.mcp;
+  if (mcpRaw !== undefined && (!mcpRaw || typeof mcpRaw !== 'object' || Array.isArray(mcpRaw))) {
+    return { next: base, action: 'collision', reason: 'mcp is not an object' };
+  }
+  const servers = (mcpRaw && typeof mcpRaw === 'object' && !Array.isArray(mcpRaw))
+    ? { ...(mcpRaw as Record<string, unknown>) }
+    : {};
+  const current = servers[MCP_SERVER_KEY];
+  const currentObject = current && typeof current === 'object' && !Array.isArray(current)
+    ? current as Record<string, unknown> : {};
+  const mergedEntry: Record<string, unknown> = {
+    ...currentObject,
+    type: 'local',
+    command: commandArray,
+  };
+  delete mergedEntry.url;
+  delete mergedEntry.headers;
+  if (current && sameJson(current, mergedEntry)) {
+    const next = { ...base, mcp: { ...servers, [MCP_SERVER_KEY]: mergedEntry } };
+    return { next, action: 'unchanged' };
+  }
+  if (current !== undefined && !force) {
+    return {
+      next: base,
+      action: 'collision',
+      reason: `Existing ${MCP_SERVER_KEY} OpenCode MCP entry differs. Re-run with --force to replace it after a backup.`,
+    };
+  }
+  const next = { ...base, mcp: { ...servers, [MCP_SERVER_KEY]: mergedEntry } };
+  return { next, action: existing ? 'update' : 'create' };
 }
 
 function sameJson(a: unknown, b: unknown): boolean {
@@ -362,17 +476,19 @@ export function planSetup(opts: {
   agents: AgentId[];
   cliPath: string;
   nodePath: string;
+  npx?: boolean;
   force: boolean;
   homeDir?: string;
 }): SetupPlan {
   const projectRoot = assertSafeProjectRoot(opts.projectRoot, opts.homeDir);
-  const cliPath = assertAbsoluteExistingCli(opts.cliPath);
+  const useNpx = Boolean(opts.npx);
+  const cliPath = useNpx ? NPX_PACKAGE_NAME : assertAbsoluteExistingCli(opts.cliPath);
   const nodePath = opts.nodePath;
-  if (!path.isAbsolute(nodePath)) {
+  if (!useNpx && !path.isAbsolute(nodePath)) {
     throw new Error(`Node path must be absolute: ${nodePath}`);
   }
   if (opts.agents.length === 0) {
-    throw new Error('Select at least one agent: --agent claude-code and/or --agent cursor');
+    throw new Error('Select at least one agent: --agent claude-code | cursor | codex | opencode | all');
   }
   const agents = PROJECT_AGENTS.filter((agent) => opts.agents.includes(agent.id));
   const files: PlannedFile[] = [];
@@ -381,29 +497,48 @@ export function planSetup(opts: {
   const workflow = workflowMarkdown();
 
   for (const agent of agents) {
-    const serverEntry = mcpServerEntry(nodePath, cliPath, agent.includeStdioType);
     const mcpAbs = resolveInsideProject(projectRoot, agent.mcpRelative);
     try {
       assertWritablePath(projectRoot, mcpAbs);
-      const existing = fs.existsSync(mcpAbs) ? readJsonObject(mcpAbs) : null;
-      const merged = mergeMcpConfig(existing, serverEntry, opts.force);
-      if (existing && merged.action === 'update') {
-        warnings.push(`${agent.mcpRelative}: comments and formatting will be normalised to JSON; the original is backed up.`);
+      if (agent.configFormat === 'codex-toml') {
+        const previous = fs.existsSync(mcpAbs) ? fs.readFileSync(mcpAbs, 'utf8') : undefined;
+        const command = useNpx ? 'npx' : nodePath;
+        const args = useNpx ? ['-y', NPX_PACKAGE_NAME] : [cliPath];
+        const merged = mergeCodexToml(previous ?? null, command, args, opts.force);
+        if (merged.action === 'collision') {
+          errors.push(`${agent.mcpRelative}: ${merged.reason}`);
+        }
+        files.push({
+          relativePath: agent.mcpRelative,
+          absPath: mcpAbs,
+          action: merged.action,
+          content: merged.next,
+          previous,
+          reason: merged.reason,
+        });
+      } else {
+        const existing = fs.existsSync(mcpAbs) ? readJsonObject(mcpAbs) : null;
+        const merged = agent.configFormat === 'opencode-json'
+          ? mergeOpencodeConfig(existing, useNpx ? ['npx', '-y', NPX_PACKAGE_NAME] : [nodePath, cliPath], opts.force)
+          : mergeMcpConfig(existing, mcpServerEntry(nodePath, cliPath, agent.includeStdioType, useNpx), opts.force);
+        if (existing && merged.action === 'update') {
+          warnings.push(`${agent.mcpRelative}: comments and formatting will be normalised to JSON; the original is backed up.`);
+        }
+        const content = `${JSON.stringify(merged.next, null, 2)}\n`;
+        if (merged.action === 'collision') {
+          errors.push(`${agent.mcpRelative}: ${merged.reason}`);
+        }
+        files.push({
+          relativePath: agent.mcpRelative,
+          absPath: mcpAbs,
+          action: merged.action === 'unchanged' && existing && fs.readFileSync(mcpAbs, 'utf8') === content
+            ? 'unchanged'
+            : merged.action,
+          content,
+          previous: existing ? fs.readFileSync(mcpAbs, 'utf8') : undefined,
+          reason: merged.reason,
+        });
       }
-      const content = `${JSON.stringify(merged.next, null, 2)}\n`;
-      if (merged.action === 'collision') {
-        errors.push(`${agent.mcpRelative}: ${merged.reason}`);
-      }
-      files.push({
-        relativePath: agent.mcpRelative,
-        absPath: mcpAbs,
-        action: merged.action === 'unchanged' && existing && fs.readFileSync(mcpAbs, 'utf8') === content
-          ? 'unchanged'
-          : merged.action,
-        content,
-        previous: existing ? fs.readFileSync(mcpAbs, 'utf8') : undefined,
-        reason: merged.reason,
-      });
     } catch (err) {
       errors.push(`${agent.mcpRelative}: ${(err as Error).message}`);
     }
@@ -631,12 +766,13 @@ export function setupHelp(): string {
     'Usage: design-mode-mcp setup [options]',
     '',
     'Preview and optionally write project-local MCP config plus a workflow file.',
-    'Supported agents: Claude Code (.mcp.json) and Cursor (.cursor/mcp.json).',
+    'Supported agents: Claude Code (.mcp.json), Cursor (.cursor/mcp.json), Codex (.codex/config.toml), and OpenCode (opencode.json).',
     'User/global config is not written. Default is a dry-run preview.',
     '',
     '  --project <dir>   Project root (default: current directory)',
-    '  --agent <id>      claude-code | cursor | all (repeatable; required to apply)',
-    '  --cli <abs-path>  Absolute built dist/bin/cli.js',
+    '  --agent <id>      claude-code | cursor | codex | opencode | all (all configures claude-code + cursor)',
+    '  --npx             Write portable `npx -y @design-mode/mcp-local` MCP config entries',
+    '  --cli <abs-path>  Absolute built dist/bin/cli.js or dist/bin/cli.cjs',
     '  --node <abs-path> Absolute node binary (default: current process)',
     '  --dry-run         Preview only (default)',
     '  --apply           Write files after preview',
@@ -683,7 +819,7 @@ export async function runCliCommand(argv: string[], defaults: {
       homeDir: defaults.homeDir,
       defaultCliPath,
     });
-    if (!opts.cliPath) opts.cliPath = defaultCliPath;
+    if (!opts.cliPath && !opts.npx) opts.cliPath = defaultCliPath;
     await runSetup(opts, { log: defaults.log, confirm: defaults.confirm });
     return 0;
   }

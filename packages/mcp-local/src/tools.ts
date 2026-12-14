@@ -6,7 +6,7 @@ function toKebab(s: string): string {
   return s.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
 }
 
-type ExportFormat = 'css' | 'tailwind' | 'scss' | 'jsx';
+type ExportFormat = 'css' | 'tailwind' | 'scss' | 'jsx' | 'markdown' | 'prompt';
 
 export type ToolContent =
   | { type: 'text'; text: string }
@@ -77,7 +77,77 @@ function renderJsx(changes: StyleChange[]): string {
   return blocks.join('\n\n');
 }
 
+function renderPromptExport(): string {
+  const styles = state.getStyleChanges();
+  const texts = state.getTextChanges();
+  const doms = state.getDomChanges();
+  const comments = state.getComments();
+  const report = state.getFullChangeReport() as {
+    pageUrl?: string;
+    pageTitle?: string;
+    tokenChanges?: Array<{ cssVar: string; scopeSelector: string; oldValue: string; newValue: string }>;
+  };
+
+  const lines: string[] = [];
+  const title = report.pageTitle && report.pageTitle !== 'unknown' ? report.pageTitle : 'Visual changes';
+  lines.push(`# Visual changes — ${title}`);
+  if (report.pageUrl && report.pageUrl !== 'unknown') lines.push(`<${report.pageUrl}>`);
+
+  if (report.tokenChanges && report.tokenChanges.length > 0) {
+    lines.push('', '## Tokens changed');
+    for (const t of report.tokenChanges) {
+      lines.push(`- \`${t.cssVar}\` (${t.scopeSelector || ':root'}): ${t.oldValue} → ${t.newValue}`);
+    }
+  }
+
+  type Entry = { t: number; line: string };
+  const entries: Entry[] = [];
+  const bpTag = (item: { breakpoint?: string; viewportWidth?: number }) =>
+    item.breakpoint && item.breakpoint !== 'desktop'
+      ? ` _(${item.breakpoint}${typeof item.viewportWidth === 'number' ? ` · ${item.viewportWidth}px` : ''})_`
+      : '';
+
+  for (const c of styles) {
+    entries.push({
+      t: c.timestamp,
+      line: `- [style] \`${c.selector}\`: ${toKebab(c.property)} ${c.oldValue} → ${c.newValue}${bpTag(c)} (id: ${c.id})`,
+    });
+  }
+  for (const c of texts) {
+    const kind = c.attributeName ? `attr:${c.attributeName}` : 'text';
+    entries.push({
+      t: c.timestamp,
+      line: `- [${kind}] \`${c.selector}\`: ${JSON.stringify(c.oldText)} → ${JSON.stringify(c.newText)}${bpTag(c)} (id: ${c.id})`,
+    });
+  }
+  for (const c of doms) {
+    entries.push({
+      t: c.timestamp,
+      line: `- [dom] \`${c.selector}\`: ${c.action}${bpTag(c)} (id: ${c.id})`,
+    });
+  }
+  for (const c of comments) {
+    const loc = c.region
+      ? `region ${Math.round(c.region.w)}×${Math.round(c.region.h)} at (${Math.round(c.region.x)}, ${Math.round(c.region.y)})`
+      : `\`${c.selector}\``;
+    entries.push({
+      t: c.timestamp,
+      line: `- [comment${c.resolved ? ' · resolved' : ''}] ${loc}: ${c.text.trim()} (id: ${c.id})`,
+    });
+  }
+
+  entries.sort((a, b) => a.t - b.t);
+  if (entries.length > 0) {
+    lines.push('', '## Ordered changes');
+    for (const e of entries) lines.push(e.line);
+  }
+  return lines.join('\n');
+}
+
 function renderExport(format: ExportFormat): string {
+  if (format === 'markdown' || format === 'prompt') {
+    return renderPromptExport();
+  }
   const render = { css: renderCss, tailwind: renderTailwind, scss: renderScss, jsx: renderJsx }[format];
   const routes = new Map<string, StyleChange[]>();
   for (const change of state.getStyleChanges()) {
@@ -210,6 +280,12 @@ async function getSessionSummary(): Promise<ToolResult> {
 
 async function exportChanges(args: Record<string, unknown>): Promise<ToolResult> {
   const format = args.format as ExportFormat;
+  if (format === 'markdown' || format === 'prompt') {
+    const report = state.getFullChangeReport() as { tokenChanges?: unknown[] };
+    const total = state.getStyleChanges().length + state.getTextChanges().length + state.getDomChanges().length + state.getComments().length + (report.tokenChanges?.length || 0);
+    if (total === 0) return { content: [{ type: 'text', text: 'No changes to export.' }] };
+    return { content: [{ type: 'text', text: renderExport(format) }] };
+  }
   const changes = state.getStyleChanges();
   if (changes.length === 0) {
     return { content: [{ type: 'text', text: 'No changes to export.' }] };

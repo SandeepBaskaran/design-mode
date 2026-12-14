@@ -18,7 +18,7 @@ import { runCliCommand } from '../setup.js';
 import { createProcessShutdown, watchStdinEof } from '../stdio-lifecycle.js';
 
 const DEFAULT_WS_PORT = 9960;
-const VERSION = '3.3.1';
+const VERSION = '3.3.2';
 
 const cyan = (s: string) => `\x1b[36m${s}\x1b[0m`;
 const green = (s: string) => `\x1b[32m${s}\x1b[0m`;
@@ -73,7 +73,7 @@ async function boot() {
     log(`  ${red('\u2717')} WebSocket server failed: ${error.message}`);
     if (error.message?.includes('not Design Mode')) {
       log(`  ${yellow('\u21b3')} Design Mode will not kill the process on that port`);
-      log(`  ${yellow('\u21b3')} Stop that process yourself, or use a different port: ${cyan(`DM_PORT=9961 npm start`)}`);
+      log(`  ${yellow('\u21b3')} Stop that process yourself, or use a different port: ${cyan(`DM_PORT=9961 npx -y @design-mode/mcp-local`)}`);
     }
     process.exit(1);
   }
@@ -104,9 +104,8 @@ async function boot() {
     log('');
     log(cyan(JSON.stringify({
       "design-mode": {
-        command: "npm",
-        args: ["start"],
-        cwd: process.cwd().replace(/\/packages\/mcp-local$/, ''),
+        command: "npx",
+        args: ["-y", "@design-mode/mcp-local"],
       }
     }, null, 2)));
     log('');
@@ -126,7 +125,7 @@ async function boot() {
     log(`  ${dim('•')} mark_comment_resolved ${dim('— Resolve or reopen a pinned comment')}`);
     log(`  ${dim('•')} wait_for_handoff    ${dim('— Wait for the next Local feedback round')}`);
     log(`  ${dim('\u2022')} get_session_summary ${dim('\u2014 Status, sessions, counts')}`);
-    log(`  ${dim('\u2022')} export_changes      ${dim('\u2014 Emit as css | tailwind | scss | jsx')}`);
+    log(`  ${dim('\u2022')} export_changes      ${dim('\u2014 Emit as css | tailwind | scss | jsx | markdown | prompt')}`);
     log(`  ${dim('\u2022')} get_screenshot      ${dim('\u2014 PNG of the page or a specific element (unique path)')}`);
     log('');
     log(`==================================================`);

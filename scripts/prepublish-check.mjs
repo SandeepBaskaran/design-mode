@@ -263,6 +263,8 @@ step('Build local MCP server', () => {
 });
 
 step('Local MCP bundle integrity', () => {
+  assertFile('packages/mcp-local/dist/bin/cli.cjs');
+  assertFile('packages/mcp-local/dist/THIRD-PARTY-NOTICES.txt');
   assertFile('packages/mcp-local/dist/bin/cli.js');
   assertFile('packages/mcp-local/dist/index.js');
   assertFile('packages/mcp-local/dist/mcp-server.js');

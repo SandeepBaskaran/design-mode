@@ -30,8 +30,8 @@ Eight common tools run across Cloud, Local and Self-hosted:
 - \`get_screenshot\` — capture the viewport, or pass a unique returned
   \`selector\`, \`elementId\`, or \`commentId\` (\`commentId\` crops the comment's
   element or region; there is no raw region box argument).
-- \`export_changes\` — emit the recorded style edits as \`css\`, \`tailwind\`,
-  \`scss\`, or \`jsx\`.
+- \`export_changes\` — emit tracked edits as \`css\`, \`tailwind\`, \`scss\`, \`jsx\`,
+  \`markdown\`, or \`prompt\` (ordered session handoff).
 - \`apply_changes\` — push a CSS tweak back to the live page for preview.
 - \`set_change_status\` — flip explicit change \`ids\` to \`todo\`, \`in_progress\`,
   or \`resolved\`; the user's Changes tab updates live.
@@ -93,7 +93,7 @@ Eight common tools run across Cloud, Local and Self-hosted:
 - **yolo** — apply everything approved autonomously (use with care).`;
 
 export interface AgentTool {
-  key: 'claude' | 'cursor' | 'codex' | 'windsurf';
+  key: 'claude' | 'cursor' | 'codex' | 'opencode' | 'windsurf';
   label: string;
   path: string;
 }
@@ -103,5 +103,6 @@ export const AGENT_TOOLS: AgentTool[] = [
   { key: 'claude', label: 'Claude Code', path: '.claude/commands/design-mode.md' },
   { key: 'cursor', label: 'Cursor', path: '.cursor/commands/design-mode.md' },
   { key: 'codex', label: 'Codex', path: '.codex/prompts/design-mode.md' },
+  { key: 'opencode', label: 'OpenCode', path: '.opencode/commands/design-mode.md' },
   { key: 'windsurf', label: 'Windsurf', path: '.windsurf/workflows/design-mode.md' },
 ];
