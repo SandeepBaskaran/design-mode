@@ -131,9 +131,9 @@ do not log it indiscriminately. No telemetry is added.
 ```sh
 npm test --workspace @designmode-app/cli
 npm run typecheck --workspace @designmode-app/cli
-npm run build --workspace @design-mode/mcp-local
-npm run typecheck --workspace @design-mode/mcp-local
-npm test --workspace @design-mode/mcp-local
+npm run build --workspace @designmode-app/mcp-local
+npm run typecheck --workspace @designmode-app/mcp-local
+npm test --workspace @designmode-app/mcp-local
 ```
 
 Tests run the built executable and exact unpacked npm tarball in all modes.

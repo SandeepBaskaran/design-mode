@@ -118,8 +118,8 @@ export const docs: DocPage[] = [
       },
       {
         heading: "2. Local — standalone npx companion",
-        body: 'Configure your MCP client to launch npx -y @design-mode/mcp-local over stdio (or review and clone https://github.com/SandeepBaskaran/design-mode to run from source); then select Local in the extension. In JSON (Claude Code / Cursor / Windsurf) use command npx and args ["-y", "@design-mode/mcp-local"]; in Codex (.codex/config.toml) use [mcp_servers.design-mode]; in OpenCode (opencode.json) use mcp["design-mode"] with type "local". Clients share a bridge owner on localhost:9960. If another app owns that port, use DM_PORT and match the extension\'s Local port. Never kill a foreign process.',
-        code: "npx -y @design-mode/mcp-local",
+        body: 'Configure your MCP client to launch npx -y @designmode-app/mcp-local over stdio (or review and clone https://github.com/SandeepBaskaran/design-mode to run from source); then select Local in the extension. In JSON (Claude Code / Cursor / Windsurf) use command npx and args ["-y", "@designmode-app/mcp-local"]; in Codex (.codex/config.toml) use [mcp_servers.design-mode]; in OpenCode (opencode.json) use mcp["design-mode"] with type "local". Clients share a bridge owner on localhost:9960. If another app owns that port, use DM_PORT and match the extension\'s Local port. Never kill a foreign process.',
+        code: "npx -y @designmode-app/mcp-local",
       },
       {
         heading: "3. Self-hosted — your relay",
@@ -207,7 +207,7 @@ export const docs: DocPage[] = [
       },
       {
         heading: "MCP status chip stays offline",
-        body: "Cloud mode: confirm your bearer token is pasted on the extension's dedicated MCP page (opened from the header MCP chip) and the same token is in your agent's config. Local mode: confirm npx -y @design-mode/mcp-local (or your agent's stdio entry) is running on port 9960. Multiple Design Mode clients can share port 9960; never add a kill -9 startup command. If another application owns 9960, choose a different DM_PORT such as 9961 and set the extension's Local port to match. Self-hosted: confirm the relay URL is correct and Redis is healthy.",
+        body: "Cloud mode: confirm your bearer token is pasted on the extension's dedicated MCP page (opened from the header MCP chip) and the same token is in your agent's config. Local mode: confirm npx -y @designmode-app/mcp-local (or your agent's stdio entry) is running on port 9960. Multiple Design Mode clients can share port 9960; never add a kill -9 startup command. If another application owns 9960, choose a different DM_PORT such as 9961 and set the extension's Local port to match. Self-hosted: confirm the relay URL is correct and Redis is healthy.",
       },
       {
         heading: "Send to Agent button is greyed out",

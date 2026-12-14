@@ -360,19 +360,19 @@ describe('mcp-local guided setup', { concurrency: false, timeout: 15_000 }, () =
       const claudeMcp = JSON.parse(fs.readFileSync(path.join(isolated, '.mcp.json'), 'utf8'));
       assert.deepEqual(claudeMcp.mcpServers['design-mode'], {
         command: 'npx',
-        args: ['-y', '@design-mode/mcp-local'],
+        args: ['-y', '@designmode-app/mcp-local'],
         type: 'stdio',
       });
 
       const codexToml = fs.readFileSync(path.join(isolated, '.codex/config.toml'), 'utf8');
       assert.match(codexToml, /model = "gpt-5-codex"/);
-      assert.match(codexToml, /\[mcp_servers\.design-mode\]\ncommand = "npx"\nargs = \["-y","@design-mode\/mcp-local"\]/);
+      assert.match(codexToml, /\[mcp_servers\.design-mode\]\ncommand = "npx"\nargs = \["-y","@designmode-app\/mcp-local"\]/);
       assert.equal(fs.readFileSync(path.join(isolated, '.codex/prompts/design-mode.md'), 'utf8'), workflowMarkdown());
 
       const opencodeJson = JSON.parse(fs.readFileSync(path.join(isolated, 'opencode.json'), 'utf8'));
       assert.deepEqual(opencodeJson.mcp['design-mode'], {
         type: 'local',
-        command: ['npx', '-y', '@design-mode/mcp-local'],
+        command: ['npx', '-y', '@designmode-app/mcp-local'],
       });
       assert.equal(fs.readFileSync(path.join(isolated, '.opencode/commands/design-mode.md'), 'utf8'), workflowMarkdown());
     } finally {

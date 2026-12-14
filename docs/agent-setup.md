@@ -1,16 +1,16 @@
 # Guided local agent setup
 
-Guided setup supports **Claude Code**, **Cursor**, **Codex**, and **OpenCode** using project-local configuration only. When using the published `@design-mode/mcp-local` package directly, pass `--npx` so generated configs run `npx -y @design-mode/mcp-local` with no repo clone required:
+Guided setup supports **Claude Code**, **Cursor**, **Codex**, and **OpenCode** using project-local configuration only. When using the published `@designmode-app/mcp-local` package directly, pass `--npx` so generated configs run `npx -y @designmode-app/mcp-local` with no repo clone required:
 
 ```sh
-npx -y @design-mode/mcp-local setup --project /absolute/path/to/your/app --agent claude-code --npx
+npx -y @designmode-app/mcp-local setup --project /absolute/path/to/your/app --agent claude-code --npx
 ```
 
 Or from the Design Mode repository checkout:
 
 ```sh
 npm ci
-npm --workspace @design-mode/mcp-local run build
+npm --workspace @designmode-app/mcp-local run build
 node packages/mcp-local/dist/bin/cli.js setup --project /absolute/path/to/your/app --agent claude-code
 ```
 

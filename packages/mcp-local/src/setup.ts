@@ -13,7 +13,7 @@ export type AgentId = 'claude-code' | 'cursor' | 'codex' | 'opencode';
 export type FileAction = 'create' | 'update' | 'unchanged' | 'collision';
 export type ConfigFormat = 'mcpServers' | 'codex-toml' | 'opencode-json';
 
-export const NPX_PACKAGE_NAME = '@design-mode/mcp-local';
+export const NPX_PACKAGE_NAME = '@designmode-app/mcp-local';
 
 export interface AgentTarget {
   id: AgentId;
@@ -235,7 +235,7 @@ export function resolveBuiltCliPath(fromScriptPath: string): string {
     if (isExistingRegularFile(candidate)) return fs.realpathSync(candidate);
   }
   throw new Error(
-    'Built local CLI not found. Run `npm --workspace @design-mode/mcp-local run build` and pass --cli with that absolute dist/bin/cli.js path.',
+    'Built local CLI not found. Run `npm --workspace @designmode-app/mcp-local run build` and pass --cli with that absolute dist/bin/cli.js path.',
   );
 }
 
@@ -771,7 +771,7 @@ export function setupHelp(): string {
     '',
     '  --project <dir>   Project root (default: current directory)',
     '  --agent <id>      claude-code | cursor | codex | opencode | all (all configures claude-code + cursor)',
-    '  --npx             Write portable `npx -y @design-mode/mcp-local` MCP config entries',
+    '  --npx             Write portable `npx -y @designmode-app/mcp-local` MCP config entries',
     '  --cli <abs-path>  Absolute built dist/bin/cli.js or dist/bin/cli.cjs',
     '  --node <abs-path> Absolute node binary (default: current process)',
     '  --dry-run         Preview only (default)',

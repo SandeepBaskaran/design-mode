@@ -73,7 +73,7 @@ async function boot() {
     log(`  ${red('\u2717')} WebSocket server failed: ${error.message}`);
     if (error.message?.includes('not Design Mode')) {
       log(`  ${yellow('\u21b3')} Design Mode will not kill the process on that port`);
-      log(`  ${yellow('\u21b3')} Stop that process yourself, or use a different port: ${cyan(`DM_PORT=9961 npx -y @design-mode/mcp-local`)}`);
+      log(`  ${yellow('\u21b3')} Stop that process yourself, or use a different port: ${cyan(`DM_PORT=9961 npx -y @designmode-app/mcp-local`)}`);
     }
     process.exit(1);
   }
@@ -105,7 +105,7 @@ async function boot() {
     log(cyan(JSON.stringify({
       "design-mode": {
         command: "npx",
-        args: ["-y", "@design-mode/mcp-local"],
+        args: ["-y", "@designmode-app/mcp-local"],
       }
     }, null, 2)));
     log('');

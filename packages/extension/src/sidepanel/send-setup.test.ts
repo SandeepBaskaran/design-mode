@@ -57,10 +57,10 @@ describe('Send to Agent setup dialog', () => {
     assert.match(out, /Start the local Design Mode server/);
     assert.match(out, /port 9960/);
     assert.ok(out.includes('data-dm-payload="' + deps.esc(localMcpCommand()) + '"'));
-    assert.equal(localMcpCommand(), 'claude mcp add design-mode -- npx -y @design-mode/mcp-local');
+    assert.equal(localMcpCommand(), 'claude mcp add design-mode -- npx -y @designmode-app/mcp-local');
     assert.deepEqual(JSON.parse(localMcpConfig()).mcpServers['design-mode'], {
       command: 'npx',
-      args: ['-y', '@design-mode/mcp-local'],
+      args: ['-y', '@designmode-app/mcp-local'],
     });
     assert.match(out, /\[mcp_servers\.design-mode\]/);
     assert.match(out, /opencode\.json/);

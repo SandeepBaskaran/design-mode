@@ -1,4 +1,4 @@
-# `@design-mode/mcp-local`
+# `@designmode-app/mcp-local`
 
 Standalone Local MCP companion server for [Design Mode](https://designmode.app) — bridges the Design Mode browser extension directly to local coding agents over a `localhost` WebSocket (default port `9960`) without any cloud relay traffic or repo clone.
 
@@ -7,7 +7,7 @@ Standalone Local MCP companion server for [Design Mode](https://designmode.app) 
 Run directly with `npx` (or `pnpx` / `bunx`):
 
 ```bash
-npx -y @design-mode/mcp-local
+npx -y @designmode-app/mcp-local
 ```
 
 Then switch the Design Mode browser extension to **Local** mode (header **MCP** chip).
@@ -16,7 +16,7 @@ Then switch the Design Mode browser extension to **Local** mode (header **MCP** 
 
 **Claude Code** (`~/.claude.json` or `.mcp.json`):
 ```bash
-claude mcp add design-mode -- npx -y @design-mode/mcp-local
+claude mcp add design-mode -- npx -y @designmode-app/mcp-local
 ```
 
 **Cursor / Windsurf / Claude Desktop** (`.cursor/mcp.json` / `mcpServers`):
@@ -25,7 +25,7 @@ claude mcp add design-mode -- npx -y @design-mode/mcp-local
   "mcpServers": {
     "design-mode": {
       "command": "npx",
-      "args": ["-y", "@design-mode/mcp-local"]
+      "args": ["-y", "@designmode-app/mcp-local"]
     }
   }
 }
@@ -35,7 +35,7 @@ claude mcp add design-mode -- npx -y @design-mode/mcp-local
 ```toml
 [mcp_servers.design-mode]
 command = "npx"
-args = ["-y", "@design-mode/mcp-local"]
+args = ["-y", "@designmode-app/mcp-local"]
 ```
 
 **OpenCode** (`opencode.json`):
@@ -44,7 +44,7 @@ args = ["-y", "@design-mode/mcp-local"]
   "mcp": {
     "design-mode": {
       "type": "local",
-      "command": ["npx", "-y", "@design-mode/mcp-local"]
+      "command": ["npx", "-y", "@designmode-app/mcp-local"]
     }
   }
 }
@@ -52,7 +52,7 @@ args = ["-y", "@design-mode/mcp-local"]
 
 ### Subcommands
 
-- `design-mode-mcp setup --project <dir> --agent <claude-code|cursor|codex|opencode|all>` — preview or write project-local MCP configuration and `/design-mode` workflow files (dry-run by default; add `--npx` for `npx -y @design-mode/mcp-local` entries instead of the local executable path, and `--apply --yes` to write).
+- `design-mode-mcp setup --project <dir> --agent <claude-code|cursor|codex|opencode|all>` — preview or write project-local MCP configuration and `/design-mode` workflow files (dry-run by default; add `--npx` for `npx -y @designmode-app/mcp-local` entries instead of the local executable path, and `--apply --yes` to write).
 - `design-mode-mcp doctor [--port 9960]` — verify the CLI binary and localhost owner / browser extension health.
 
 ### Environment variables

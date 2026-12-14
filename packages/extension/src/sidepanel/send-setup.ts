@@ -57,7 +57,7 @@ export function sendSetupStep(m: Pick<SendSetupModel, 'mode' | 'state' | 'status
   return m.hasToken ? 'reconnect' : 'connect-cloud';
 }
 
-export const LOCAL_NPX_PACKAGE = '@design-mode/mcp-local';
+export const LOCAL_NPX_PACKAGE = '@designmode-app/mcp-local';
 
 export function localMcpCommand(): string {
   return 'claude mcp add design-mode -- npx -y ' + LOCAL_NPX_PACKAGE;

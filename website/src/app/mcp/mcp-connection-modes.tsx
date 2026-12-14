@@ -155,25 +155,25 @@ export function McpConnectionModes() {
             <h3 className="text-2xl font-semibold">Local setup · stdio bridge</h3>
             <p className="text-muted-foreground text-base leading-relaxed">
               Your MCP client starts the standalone companion (
-              <code>@design-mode/mcp-local</code>) over stdio and talks to the
+              <code>@designmode-app/mcp-local</code>) over stdio and talks to the
               extension on localhost (default port <code>9960</code>), with no
               Design Mode relay traffic and no repo clone required:
             </p>
-            <CodeBlock>{"npx -y @design-mode/mcp-local"}</CodeBlock>
+            <CodeBlock>{"npx -y @designmode-app/mcp-local"}</CodeBlock>
             <p className="text-muted-foreground text-base leading-relaxed">
               For a stdio JSON entry (Claude Code, Cursor, Claude Desktop,
               Windsurf), use command <code>npx</code> and args{" "}
-              <code>[&quot;-y&quot;, &quot;@design-mode/mcp-local&quot;]</code>.
+              <code>[&quot;-y&quot;, &quot;@designmode-app/mcp-local&quot;]</code>.
               For Codex use{" "}
               <code>
                 [mcp_servers.design-mode] command = &quot;npx&quot; args =
-                [&quot;-y&quot;, &quot;@design-mode/mcp-local&quot;]
+                [&quot;-y&quot;, &quot;@designmode-app/mcp-local&quot;]
               </code>
               ; for OpenCode use{" "}
               <code>
                 mcp[&quot;design-mode&quot;] = &#123; type: &quot;local&quot;,
                 command: [&quot;npx&quot;, &quot;-y&quot;,
-                &quot;@design-mode/mcp-local&quot;] &#125;
+                &quot;@designmode-app/mcp-local&quot;] &#125;
               </code>
               . If another app uses port 9960, set <code>DM_PORT</code> in the
               companion’s environment and match the extension’s Local port;

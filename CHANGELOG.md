@@ -12,13 +12,13 @@ versions use [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- Standalone esbuild bundle for `@design-mode/mcp-local` (`dist/bin/cli.cjs`) with `npx -y @design-mode/mcp-local` support (no repository clone required) and automated npm trusted-publishing release wiring.
+- Standalone esbuild bundle for `@designmode-app/mcp-local` (`dist/bin/cli.cjs`) with `npx -y @designmode-app/mcp-local` support (no repository clone required) and automated npm trusted-publishing release wiring.
 - Guided `setup` and in-panel Send Setup support for **Codex** (`.codex/config.toml`) and **OpenCode** (`opencode.json`), plus `--npx` portable config generation alongside **Claude Code** and **Cursor**.
 - `format: 'prompt'` and `'markdown'` support in `export_changes` across Local and Cloud MCP (`style`, `text`, `attr`, `dom`, `comment`, and `tokenChanges`), plus a `## Files touched` file/line index in `Copy as prompt`.
 
 ### Changed
 
-- Updated Local MCP setup prompts, tooltips, `Copy as prompt` description, CLI help, and documentation to reference `npx -y @design-mode/mcp-local`.
+- Updated Local MCP setup prompts, tooltips, `Copy as prompt` description, CLI help, and documentation to reference `npx -y @designmode-app/mcp-local`.
 
 ### Fixed
 

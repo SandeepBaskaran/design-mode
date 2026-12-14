@@ -259,7 +259,7 @@ step('Website changelog matches CHANGELOG.md versions', () => {
 
 // ── 5. Local MCP build (uses extra heap; package.json sets NODE_OPTIONS) ──
 step('Build local MCP server', () => {
-  run('npm --workspace @design-mode/mcp-local run build', { stdio: 'pipe' });
+  run('npm --workspace @designmode-app/mcp-local run build', { stdio: 'pipe' });
 });
 
 step('Local MCP bundle integrity', () => {
@@ -273,7 +273,7 @@ step('Local MCP bundle integrity', () => {
 });
 
 step('Local MCP owner/attach tests', () => {
-  run('npm --workspace @design-mode/mcp-local test', { stdio: 'pipe' });
+  run('npm --workspace @designmode-app/mcp-local test', { stdio: 'pipe' });
 });
 
 // ── 6. Build the website ──────────────────────────────────────────────────

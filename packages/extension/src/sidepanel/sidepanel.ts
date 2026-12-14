@@ -7702,7 +7702,7 @@ function mcpStatusDisplay(): { dotStyle: string; textColor: string; label: strin
         ? (mcpCloudToken
             ? 'Cloud relay unreachable. Refresh to retry, or check the server URL + token below.'
             : 'No cloud token yet. Click Connect to Cloud below.')
-        : 'MCP not running. Start the server with `npx -y @design-mode/mcp-local`, then refresh.',
+        : 'MCP not running. Start the server with `npx -y @designmode-app/mcp-local`, then refresh.',
     };
   }
   if (mcpState === 'running') {
@@ -10534,7 +10534,7 @@ function renderMcpServerCard(sS: string, sT: string, lS: string, activeBtn: stri
     // and Chrome would reject value="https://…" as non-numeric.
     body = '<div style="display:flex;justify-content:space-between;align-items:center;"><span style="' + lS + '">WebSocket Port</span><input id="dm-mcp-ws-port" type="number" class="dm-input" data-dm-setting="wsPort" value="' + escapeAttr(String(mcpPort)) + '" style="width:80px;text-align:right;"/></div>' +
       '<div style="display:flex;justify-content:space-between;align-items:center;"><span style="' + lS + '">Auto-connect</span><input id="dm-mcp-auto-connect" type="checkbox" data-dm-setting="autoConnect"' + (mcpAutoConnect ? ' checked' : '') + ' style="accent-color:var(--dm-accent);"/></div>' +
-      '<div style="font-size:9px;color:var(--dm-text-dimmer);margin-top:4px;line-height:1.4;">Port and auto-connect are stored locally. Run <code style="font-family:SF Mono,monospace;">npx -y @design-mode/mcp-local</code> (or let your MCP client launch it) to bring up the bridge.</div>';
+      '<div style="font-size:9px;color:var(--dm-text-dimmer);margin-top:4px;line-height:1.4;">Port and auto-connect are stored locally. Run <code style="font-family:SF Mono,monospace;">npx -y @designmode-app/mcp-local</code> (or let your MCP client launch it) to bring up the bridge.</div>';
   } else {
     // Cloud + self-hosted share the same UI; only the URL field is
     // editable in self-hosted mode.

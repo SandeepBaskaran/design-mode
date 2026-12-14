@@ -6,7 +6,7 @@
  *   2. Cloud MCP SSE relay + /api/extension/inbox + offline snapshot cache
  *   3. Built Next.js marketing/docs site (website/.next/) routes & responsive check
  *
- * Requires `npm run build:extension`, `npm --workspace @design-mode/mcp-local run build`,
+ * Requires `npm run build:extension`, `npm --workspace @designmode-app/mcp-local run build`,
  * and `npm run build:website` (or run after `npm run verify`).
  *
  *   npm run test:e2e:browser
