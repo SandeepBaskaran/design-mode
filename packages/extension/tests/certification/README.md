@@ -4,10 +4,10 @@ Run from the repository root with existing workspace dependencies, Playwright an
 
 ```sh
 npm run build:extension
-npm run build --workspace=@design-mode/mcp-local
+npm run build --workspace=@designmode-app/mcp-local
 npm run build --workspace=@designmode-app/cli
 npm run test:extension
-npm test --workspace=@design-mode/mcp-local
+npm test --workspace=@designmode-app/mcp-local
 node --test packages/extension/tests/certification/browser-evaluators.test.cjs
 node packages/extension/tests/certification/run.cjs chrome
 node packages/extension/tests/certification/run.cjs firefox

@@ -1,26 +1,27 @@
 # Guided local agent setup
 
-Guided setup currently supports **Claude Code** and **Cursor**, using project-local configuration only. Other clients can keep using MCP → Copy config and the workflow download. No published package is required.
+Guided setup supports **Claude Code**, **Cursor**, **Codex**, and **OpenCode** using project-local configuration only. When using the published `@designmode-app/mcp-local` package directly, pass `--npx` so generated configs run `npx -y @designmode-app/mcp-local` with no repo clone required:
 
-From the Design Mode repository, install locked dependencies and build the companion:
+```sh
+npx -y @designmode-app/mcp-local setup --project /absolute/path/to/your/app --agent claude-code --npx
+```
+
+Or from the Design Mode repository checkout:
 
 ```sh
 npm ci
-npm --workspace @design-mode/mcp-local run build
-```
-
-Preview the exact files and MCP entry for your application:
-
-```sh
+npm --workspace @designmode-app/mcp-local run build
 node packages/mcp-local/dist/bin/cli.js setup --project /absolute/path/to/your/app --agent claude-code
 ```
 
-Use `--agent cursor` for Cursor, or `--agent all` for both. The default is a **dry-run**: nothing is written. When the preview is correct, repeat with `--apply` and confirm the prompt. `--yes` is an explicit non-interactive confirmation, not the default.
+Use `--agent cursor`, `--agent codex`, `--agent opencode`, or `--agent all` (`claude-code` + `cursor`). The default is a **dry-run**: nothing is written. When the preview is correct, repeat with `--apply` and confirm the prompt. `--yes` is an explicit non-interactive confirmation, not the default.
 
 | Client | MCP configuration | Workflow command |
 |---|---|---|
 | Claude Code | `.mcp.json` | `.claude/commands/design-mode.md` |
 | Cursor | `.cursor/mcp.json` | `.cursor/commands/design-mode.md` |
+| Codex | `.codex/config.toml` | `.codex/prompts/design-mode.md` |
+| OpenCode | `opencode.json` | `.opencode/commands/design-mode.md` |
 
 Setup merges only the `design-mode` entry, preserves other entries and backs up changed files. Conflicting existing entries require `--force` as well as apply confirmation. Existing environment settings and extra server options are preserved; incompatible HTTP transport fields are removed when switching to the local command. JSONC comments, trailing commas and a BOM are accepted. Changed configurations are normalised to JSON after a preview warning; the backup preserves the original. Malformed input and symlink targets are rejected instead of overwritten. Repeating the same setup makes no changes. Preview output excludes unrelated configuration values; backups remain local and should not be committed if they contain secrets.
 

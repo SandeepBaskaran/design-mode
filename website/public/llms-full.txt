@@ -1,6 +1,6 @@
 # Design Mode — verified product summary
 
-Last reviewed against the Design Mode 3.3.1 repository (not a guaranteed Chrome Web Store or Firefox Add-ons listing) and first-party Claude Code and Cursor MCP documentation: 3 December 2026.
+Last reviewed against the Design Mode 3.3.2 repository (not a guaranteed Chrome Web Store or Firefox Add-ons listing) and first-party Claude Code and Cursor MCP documentation: 3 December 2026.
 
 This file is a versioned agent-oriented summary of product mechanics, privacy and setup. It is not a dump of every marketing page and does not guarantee search or chat ranking.
 
@@ -74,7 +74,7 @@ Cloud is selected on a fresh extension install but stays disconnected until the 
 
 ### Local
 
-The companion process exposes an MCP stdio server to the coding client and bridges to the browser extension over `ws://localhost:9960` by default. Concurrent agent sessions share one owner on that port; if the owner closes, a surviving client takes ownership on its next tool call. Foreign port occupants are never killed. `DM_PORT` selects a fallback port that must match the extension's Local port setting. The implementation is started from the cloned repository with `npm start` in `packages/mcp-local` (or `npm start --prefix /absolute/path/to/design-mode/packages/mcp-local`).
+The companion process exposes an MCP stdio server to the coding client and bridges to the browser extension over `ws://localhost:9960` by default. Concurrent agent sessions share one owner on that port; if the owner closes, a surviving client takes ownership on its next tool call. Foreign port occupants are never killed. `DM_PORT` selects a fallback port that must match the extension's Local port setting. Run the standalone companion directly with `npx -y @designmode-app/mcp-local` (or from a cloned repository with `npm start --prefix /absolute/path/to/design-mode/packages/mcp-local`).
 
 ### Self-hosted
 

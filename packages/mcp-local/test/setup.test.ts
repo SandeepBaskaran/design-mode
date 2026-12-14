@@ -342,4 +342,41 @@ describe('mcp-local guided setup', { concurrency: false, timeout: 15_000 }, () =
     assert.match(logs.join('\n'), /Dry run/);
     fs.rmSync(isolated, { recursive: true, force: true });
   });
+
+  test('setup supports Codex TOML, OpenCode JSON, and portable --npx configs', async () => {
+    const isolated = tmpDir();
+    try {
+      fs.mkdirSync(path.join(isolated, '.codex'));
+      fs.writeFileSync(path.join(isolated, '.codex/config.toml'), 'model = "gpt-5-codex"\n', 'utf8');
+      const result = await runSetup(
+        parseSetupArgs(
+          ['--project', isolated, '--agent', 'claude-code', '--agent', 'codex', '--agent', 'opencode', '--npx', '--apply', '--yes'],
+          { cwd: isolated, execPath: nodePath, homeDir: home },
+        ),
+        { log() {} },
+      );
+      assert.equal(result.applied, true);
+
+      const claudeMcp = JSON.parse(fs.readFileSync(path.join(isolated, '.mcp.json'), 'utf8'));
+      assert.deepEqual(claudeMcp.mcpServers['design-mode'], {
+        command: 'npx',
+        args: ['-y', '@designmode-app/mcp-local'],
+        type: 'stdio',
+      });
+
+      const codexToml = fs.readFileSync(path.join(isolated, '.codex/config.toml'), 'utf8');
+      assert.match(codexToml, /model = "gpt-5-codex"/);
+      assert.match(codexToml, /\[mcp_servers\.design-mode\]\ncommand = "npx"\nargs = \["-y","@designmode-app\/mcp-local"\]/);
+      assert.equal(fs.readFileSync(path.join(isolated, '.codex/prompts/design-mode.md'), 'utf8'), workflowMarkdown());
+
+      const opencodeJson = JSON.parse(fs.readFileSync(path.join(isolated, 'opencode.json'), 'utf8'));
+      assert.deepEqual(opencodeJson.mcp['design-mode'], {
+        type: 'local',
+        command: ['npx', '-y', '@designmode-app/mcp-local'],
+      });
+      assert.equal(fs.readFileSync(path.join(isolated, '.opencode/commands/design-mode.md'), 'utf8'), workflowMarkdown());
+    } finally {
+      fs.rmSync(isolated, { recursive: true, force: true });
+    }
+  });
 });

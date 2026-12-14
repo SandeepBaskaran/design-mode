@@ -370,7 +370,7 @@ test('mcp-cloud infers structural intent when context is omitted, resolves fallb
     assert.equal(summaryEvent.properties.$mcp_client_name, 'cursor');
     assert.equal(summaryEvent.properties.$mcp_client_version, '3.32.4');
     assert.equal(summaryEvent.properties.$mcp_server_name, 'design-mode');
-    assert.equal(summaryEvent.properties.$mcp_server_version, '3.3.1');
+    assert.equal(summaryEvent.properties.$mcp_server_version, '3.3.2');
     assert.ok(summaryEvent.properties.$mcp_tool_description);
 
     const shotEvent = toolCalls.find(e => e.properties.$mcp_tool_name === 'get_screenshot');

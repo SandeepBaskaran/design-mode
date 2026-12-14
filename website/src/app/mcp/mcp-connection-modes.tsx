@@ -154,33 +154,29 @@ export function McpConnectionModes() {
           <div className="space-y-4">
             <h3 className="text-2xl font-semibold">Local setup · stdio bridge</h3>
             <p className="text-muted-foreground text-base leading-relaxed">
-              Your MCP client starts the companion over stdio and talks to the
+              Your MCP client starts the standalone companion (
+              <code>@designmode-app/mcp-local</code>) over stdio and talks to the
               extension on localhost (default port <code>9960</code>), with no
-              Design Mode relay traffic. Review and clone the{" "}
-              <a
-                href="https://github.com/SandeepBaskaran/design-mode"
-                className="underline underline-offset-4"
-              >
-                source repository
-              </a>
-              , run <code>npm ci</code> at the root, and configure your client to
-              launch:
+              Design Mode relay traffic and no repo clone required:
             </p>
-            <CodeBlock>
-              {
-                "npm start --prefix /absolute/path/to/design-mode/packages/mcp-local"
-              }
-            </CodeBlock>
+            <CodeBlock>{"npx -y @designmode-app/mcp-local"}</CodeBlock>
             <p className="text-muted-foreground text-base leading-relaxed">
-              For a stdio JSON entry, use command <code>npm</code> and args{" "}
+              For a stdio JSON entry (Claude Code, Cursor, Claude Desktop,
+              Windsurf), use command <code>npx</code> and args{" "}
+              <code>[&quot;-y&quot;, &quot;@designmode-app/mcp-local&quot;]</code>.
+              For Codex use{" "}
               <code>
-                [&quot;start&quot;, &quot;--prefix&quot;,
-                &quot;/absolute/path/to/design-mode/packages/mcp-local&quot;]
+                [mcp_servers.design-mode] command = &quot;npx&quot; args =
+                [&quot;-y&quot;, &quot;@designmode-app/mcp-local&quot;]
               </code>
-              . The published agent CLI <code>@designmode-app/cli</code> (
-              <code>designmode-app</code>) does not start this bridge and sends no
-              analytics. If another app uses port 9960, set <code>DM_PORT</code>{" "}
-              in the companion’s environment and match the extension’s Local port;
+              ; for OpenCode use{" "}
+              <code>
+                mcp[&quot;design-mode&quot;] = &#123; type: &quot;local&quot;,
+                command: [&quot;npx&quot;, &quot;-y&quot;,
+                &quot;@designmode-app/mcp-local&quot;] &#125;
+              </code>
+              . If another app uses port 9960, set <code>DM_PORT</code> in the
+              companion’s environment and match the extension’s Local port;
               never kill a foreign process.
             </p>
           </div>

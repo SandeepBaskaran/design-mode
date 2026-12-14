@@ -71,3 +71,86 @@ test('executeLocalTool formats css, scss, tailwind, jsx exports and stores offli
   assert.match(statusRes.content[0]?.text || '', /Marked 1 item as resolved/);
   state.clear();
 });
+
+test('executeLocalTool formats ordered prompt and markdown exports across all change kinds', async () => {
+  state.clear();
+  state.updateSession({
+    pageUrl: 'https://example.test',
+    pageTitle: 'Hero fixture',
+    styleChanges: [],
+    textChanges: [],
+    cssBlock: '',
+    tokenChanges: [
+      {
+        cssVar: '--accent',
+        oldValue: '#2563eb',
+        newValue: '#7c3aed',
+        scopeSelector: ':root',
+        cssRule: ':root { --accent: #7c3aed; }',
+      },
+    ],
+  });
+  state.replaceChanges({
+    styleChanges: [
+      {
+        id: 's1',
+        elementId: 'e1',
+        selector: '.hero-cta',
+        property: 'color',
+        oldValue: '#111111',
+        newValue: 'var(--accent)',
+        timestamp: 20,
+      },
+    ],
+    textChanges: [
+      {
+        id: 't1',
+        elementId: 'e1',
+        selector: '.hero-cta',
+        oldText: 'Get started',
+        newText: 'Start free trial',
+        timestamp: 10,
+      },
+    ],
+    domChanges: [
+      {
+        id: 'd1',
+        elementId: 'e2',
+        selector: '.badge',
+        action: 'delete',
+        tagName: 'span',
+        timestamp: 30,
+      },
+    ],
+    comments: [
+      {
+        id: 'c1',
+        elementId: 'e1',
+        selector: '.hero-cta',
+        text: 'Match primary pill radius',
+        timestamp: 40,
+        updatedAt: 40,
+        pageUrl: 'https://example.test',
+      },
+    ],
+  });
+
+  const promptRes = await executeLocalTool('export_changes', { format: 'prompt' });
+  assert.equal(promptRes.isError, undefined);
+  const promptText = promptRes.content[0]?.text || '';
+  assert.match(promptText, /## Tokens changed/);
+  assert.match(promptText, /`--accent` \(:root\): #2563eb → #7c3aed/);
+  assert.match(promptText, /## Ordered changes/);
+  assert.match(promptText, /\[text\] `\.hero-cta`: "Get started" → "Start free trial" \(id: t1\)/);
+  assert.match(promptText, /\[style\] `\.hero-cta`: color #111111 → var\(--accent\) \(id: s1\)/);
+  assert.match(promptText, /\[dom\] `\.badge`: delete \(id: d1\)/);
+  assert.match(promptText, /\[comment\] `\.hero-cta`: Match primary pill radius \(id: c1\)/);
+  assert.ok(promptText.indexOf('[text]') < promptText.indexOf('[style]'));
+  assert.ok(promptText.indexOf('[style]') < promptText.indexOf('[dom]'));
+  assert.ok(promptText.indexOf('[dom]') < promptText.indexOf('[comment]'));
+
+  const mdRes = await executeLocalTool('export_changes', { format: 'markdown' });
+  assert.equal(mdRes.isError, undefined);
+  assert.equal(mdRes.content[0]?.text, promptText);
+  state.clear();
+});

@@ -154,7 +154,7 @@ export function clampDurationMs(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
   return Math.round(Math.min(SETUP_POPUP_MAX_MS, Math.max(0, value)) / 1000) * 1000;
 }
-const formats = ['css', 'tailwind', 'scss', 'jsx', 'markdown'];
+const formats = ['css', 'tailwind', 'scss', 'jsx', 'markdown', 'prompt'];
 const pageSchemes = ['http', 'https', 'localhost', 'file', 'chrome_internal', 'webstore', 'iframe', 'unknown'];
 const errorCodes = [
   'no_content_script', 'restricted_url', 'tab_closed', 'element_detached', 'cross_origin_iframe',

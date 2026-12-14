@@ -412,6 +412,23 @@ export function exportMarkdown(pageComments: CommentData[] = []): string {
     return lines.join('\n');
   }
 
+  const touchedFiles = new Map<string, Set<number>>();
+  for (const ctx of idsToContext.values()) {
+    if (!ctx.sourceFile) continue;
+    let linesSet = touchedFiles.get(ctx.sourceFile);
+    if (!linesSet) { linesSet = new Set(); touchedFiles.set(ctx.sourceFile, linesSet); }
+    if (typeof ctx.line === 'number' && ctx.line > 0) linesSet.add(ctx.line);
+  }
+  if (touchedFiles.size > 0) {
+    lines.push('');
+    lines.push('## Files touched');
+    for (const [file, lineNums] of touchedFiles) {
+      const sorted = Array.from(lineNums).sort((a, b) => a - b);
+      const locSuffix = sorted.length > 0 ? ` (line${sorted.length === 1 ? '' : 's'} ${sorted.join(', ')})` : '';
+      lines.push(`- \`${file}\`${locSuffix}`);
+    }
+  }
+
   if (entries.length > 0) {
     entries.sort((a, b) => a.t - b.t);
     lines.push('');

@@ -19,6 +19,16 @@ export type Release = {
 
 export const releases: Release[] = [
   {
+    version: "3.3.2",
+    date: "2026-12-14",
+    headline: "One-command npx Local MCP server, Codex/OpenCode setup, ordered prompt exports, and clean inspect-off overlays.",
+    highlights: [
+      "Local MCP now ships as a standalone @designmode-app/mcp-local bundle: run npx -y @designmode-app/mcp-local (or use Codex, OpenCode, Claude Code, and Cursor configs from setup) without cloning the repository.",
+      "Toggling Start Inspecting OFF now hides all page overlays, guides, resize dots, and box-model bands while preserving your selected element in the Design tab.",
+      "Copy as prompt now includes a Files touched summary at the top, and MCP export_changes supports format: 'prompt' and 'markdown' across styles, text, attributes, DOM edits, comments, and design tokens.",
+    ],
+  },
+  {
     version: "3.3.1",
     date: "2026-12-05",
     headline: "Resilient Cloud MCP background streaming, instant offline snapshots, and smoother agent setup.",

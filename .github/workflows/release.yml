@@ -456,3 +456,7 @@ jobs:
           echo "Publishing @designmode-app/cli with npm trusted publishing (GitHub Actions OIDC)."
           echo "No NPM_TOKEN is used. Provenance is requested explicitly and is also generated automatically for a public package from a public repository."
           npm publish --workspace @designmode-app/cli --access public --provenance
+      - name: Publish @designmode-app/mcp-local
+        run: |
+          echo "Publishing @designmode-app/mcp-local with npm trusted publishing (GitHub Actions OIDC)."
+          npm publish --workspace @designmode-app/mcp-local --access public --provenance

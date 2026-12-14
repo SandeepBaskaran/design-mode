@@ -6,7 +6,7 @@
  *   2. Cloud MCP SSE relay + /api/extension/inbox + offline snapshot cache
  *   3. Built Next.js marketing/docs site (website/.next/) routes & responsive check
  *
- * Requires `npm run build:extension`, `npm --workspace @design-mode/mcp-local run build`,
+ * Requires `npm run build:extension`, `npm --workspace @designmode-app/mcp-local run build`,
  * and `npm run build:website` (or run after `npm run verify`).
  *
  *   npm run test:e2e:browser
@@ -319,6 +319,36 @@ async function runExtensionE2E(scratchDir) {
       return !res.content[0].text.includes('14px');
     }, 8_000);
     console.log(`  ✓ Sidepanel borderRadius edit & undo verified (#hero-title ${elementId})`);
+
+    // 1b. Toggling Start Inspecting OFF hides all page overlays while keeping selection in the panel
+    await until(
+      async () => (await page.locator('#dm-select').evaluate((el) => getComputedStyle(el).display)) !== 'none',
+      8_000,
+    );
+    await inspectBtn.click();
+    assert.equal(await inspectBtn.getAttribute('aria-pressed'), 'false');
+    await until(
+      async () => await page.evaluate(() => {
+        const displayHidden = ['dm-select', 'dm-hover', 'dm-dim-label'].every((id) => {
+          const el = document.getElementById(id);
+          return !el || getComputedStyle(el).display === 'none';
+        });
+        const layersEmpty = ['dm-resize-dots', 'dm-axis-guides', 'dm-distance'].every((id) => {
+          const el = document.getElementById(id);
+          return !el || getComputedStyle(el).display === 'none' || el.childElementCount === 0;
+        });
+        return displayHidden && layersEmpty;
+      }),
+      8_000,
+    );
+    assert.ok((await panel.locator('#dm-root').textContent())?.includes('hero-title'), 'Panel selection should stay active when inspect is toggled off');
+    await inspectBtn.click();
+    assert.equal(await inspectBtn.getAttribute('aria-pressed'), 'true');
+    await until(
+      async () => (await page.locator('#dm-select').evaluate((el) => getComputedStyle(el).display)) !== 'none',
+      8_000,
+    );
+    console.log('  ✓ Start Inspecting toggle off/on overlay cleanup verified');
 
     // 2. Sidepanel comment add & MCP resolve
     await panel.locator('[data-dm-action="comment"]').click();

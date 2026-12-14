@@ -75,7 +75,7 @@ const TOOL_TIMEOUT_MS = 12_000;
 const OFFLINE_GRACE_MS = 1_500;
 const PROTOCOL_VERSION = '2024-11-05';
 // Keep in sync with APP_VERSION in packages/shared/src/constants.ts.
-const SERVER_VERSION = '3.3.1';
+const SERVER_VERSION = '3.3.2';
 
 function buildServerProperties(cachedClientInfo?: SessionClientInfo | null): Record<string, string> {
   return {
@@ -236,10 +236,10 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: 'export_changes',
-    description: "Emit the user's style changes in your preferred format: plain CSS, Tailwind utility classes, nested SCSS, or camelCase JSX inline-style objects.",
+    description: "Emit the user's tracked edits in your preferred format: plain CSS, Tailwind utility classes, nested SCSS, camelCase JSX inline-style objects, or an ordered Markdown/prompt summary (`markdown` / `prompt`).",
     inputSchema: {
       type: 'object',
-      properties: { format: { type: 'string', enum: ['css', 'tailwind', 'scss', 'jsx'] } },
+      properties: { format: { type: 'string', enum: ['css', 'tailwind', 'scss', 'jsx', 'markdown', 'prompt'] } },
       required: ['format'],
     },
     buildRequest: (args) => ({ type: 'CLOUD_EXPORT_CHANGES', payload: { format: args.format } }),

@@ -110,16 +110,16 @@ export const docs: DocPage[] = [
     ],
     dateModified: "2026-12-03",
     intro:
-      "Start with the copyable setup prompt at https://designmode.app/mcp, or configure your client below. Examples match the 3.3.1 setup guides (reviewed 3 December 2026). MCP support, policy and reload behaviour vary by client version.",
+      "Start with the copyable setup prompt at https://designmode.app/mcp, or configure your client below. Examples match the 3.3.2 setup guides (reviewed 3 December 2026). MCP support, policy and reload behaviour vary by client version.",
     sections: [
       {
         heading: "1. Cloud — the default",
         body: "Open the extension's MCP page from its header chip. Select Cloud and create an anonymous credential. The agent endpoint is https://mcp.designmode.app/mcp (Streamable HTTP). The extension and agent use the same bearer token; there is no Design Mode OAuth login, account check or subscription verification. Enter the token locally through a protected client input or securely supplied environment variable, never in AI chat, shell history, screenshots or committed configuration.",
       },
       {
-        heading: "2. Local — run from source",
-        body: 'Review and clone https://github.com/SandeepBaskaran/design-mode and run npm ci at the repository root. Configure your MCP client to launch the stdio command below with the absolute checkout path; then select Local in the extension. In JSON use command npm and args ["start", "--prefix", "/absolute/path/to/design-mode/packages/mcp-local"]. The standalone CLI is also published as @designmode-app/cli. Clients share a bridge owner on localhost:9960. If another app owns that port, use DM_PORT and match the extension\'s Local port. Never kill a foreign process.',
-        code: "npm start --prefix /absolute/path/to/design-mode/packages/mcp-local",
+        heading: "2. Local — standalone npx companion",
+        body: 'Configure your MCP client to launch npx -y @designmode-app/mcp-local over stdio (or review and clone https://github.com/SandeepBaskaran/design-mode to run from source); then select Local in the extension. In JSON (Claude Code / Cursor / Windsurf) use command npx and args ["-y", "@designmode-app/mcp-local"]; in Codex (.codex/config.toml) use [mcp_servers.design-mode]; in OpenCode (opencode.json) use mcp["design-mode"] with type "local". Clients share a bridge owner on localhost:9960. If another app owns that port, use DM_PORT and match the extension\'s Local port. Never kill a foreign process.',
+        code: "npx -y @designmode-app/mcp-local",
       },
       {
         heading: "3. Self-hosted — your relay",
@@ -207,7 +207,7 @@ export const docs: DocPage[] = [
       },
       {
         heading: "MCP status chip stays offline",
-        body: "Cloud mode: confirm your bearer token is pasted on the extension's dedicated MCP page (opened from the header MCP chip) and the same token is in your agent's config. Local mode: confirm the companion server is running (clone the repo, npm install, npm start) and your config's cwd points at the repo root. Multiple Design Mode clients can share port 9960; never add a kill -9 startup command. If another application owns 9960, choose a different DM_PORT such as 9961 and set the extension's Local port to match. Self-hosted: confirm the relay URL is correct and Redis is healthy.",
+        body: "Cloud mode: confirm your bearer token is pasted on the extension's dedicated MCP page (opened from the header MCP chip) and the same token is in your agent's config. Local mode: confirm npx -y @designmode-app/mcp-local (or your agent's stdio entry) is running on port 9960. Multiple Design Mode clients can share port 9960; never add a kill -9 startup command. If another application owns 9960, choose a different DM_PORT such as 9961 and set the extension's Local port to match. Self-hosted: confirm the relay URL is correct and Redis is healthy.",
       },
       {
         heading: "Send to Agent button is greyed out",

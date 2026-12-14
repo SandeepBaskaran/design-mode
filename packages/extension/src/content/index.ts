@@ -520,8 +520,10 @@ window.addEventListener('dm-styles-painted', () => {
 function selectAndNotify(el: HTMLElement) {
   const info = buildElementInfo(el);
   setSelectedElementId(info.id);
-  showSelect(el);
-  showResizeDots(el);
+  if (isInspectActive()) {
+    showSelect(el);
+    showResizeDots(el);
+  }
   onElementSelected(info);
   return info;
 }
@@ -1091,7 +1093,10 @@ function duplicateSelectedElement(sid: string): any {
   if (!nid) return null;
   const dupEl = getElementById(nid);
   if (!dupEl) return null;
-  showSelect(dupEl);
+  if (isInspectActive()) {
+    showSelect(dupEl);
+    showResizeDots(dupEl);
+  }
   const newInfo = buildElementInfo(dupEl);
   setSelectedElementId(nid);
   const dupParentId = dupEl.parentElement ? getOrAssignId(dupEl.parentElement as HTMLElement) : '';
@@ -1963,6 +1968,7 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
         // label visually lag behind until the next mouse event triggers
         // refreshSelection().
         requestAnimationFrame(() => {
+          if (!isInspectActive()) return;
           if (multiIds.length > 0) refreshMultiSelectOverlays();
           const focusedEl = getElementById(sid);
           if (focusedEl) showSelect(focusedEl);
@@ -2098,6 +2104,7 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
         redoStack.length = 0;
       }
       requestAnimationFrame(() => {
+        if (!isInspectActive()) return;
         if (multiIds.length > 0) refreshMultiSelectOverlays();
         const focusedEl = getElementById(sid);
         if (focusedEl) showSelect(focusedEl);
@@ -2124,6 +2131,7 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
         const parentId = getOrAssignId(parent);
         applyStyleChange(parentId, msg.property, msg.value, () => {});
         requestAnimationFrame(() => {
+          if (!isInspectActive()) return;
           const focusedEl = sid ? getElementById(sid) : null;
           if (focusedEl) showSelect(focusedEl);
           repositionResizeDots();
@@ -2153,7 +2161,7 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
       switch (msg.action) {
         case 'cut': if (sid && copyElement(sid)) deleteSelectedElements([sid]); break;
         case 'copy': if (sid) copyElement(sid); break;
-        case 'paste': if (sid) { const nid = pasteElement(sid); if (nid) { setSelectedElementId(nid); const el = getElementById(nid); if (el) { showSelect(el); newInfo = buildElementInfo(el); } } } break;
+        case 'paste': if (sid) { const nid = pasteElement(sid); if (nid) { setSelectedElementId(nid); const el = getElementById(nid); if (el) { if (isInspectActive()) { showSelect(el); showResizeDots(el); } newInfo = buildElementInfo(el); } } } break;
         case 'duplicate': if (sid) {
           newInfo = duplicateSelectedElement(sid);
         } break;

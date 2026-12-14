@@ -37,7 +37,7 @@ jobs:
       - name: Build extension, local MCP, and website
         run: |
           npm run build:extension
-          npm --workspace @design-mode/mcp-local run build
+          npm --workspace @designmode-app/mcp-local run build
           npm run build:website
       - name: Run Playwright browser E2E suite
         run: npm run test:e2e:browser

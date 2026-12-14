@@ -8,7 +8,7 @@ export const MCP_CAPTURE_MODEL_DESCRIPTION =
 export const MCP_SERVER_INSTRUCTIONS =
   'When calling Design Mode tools, always provide `context` (a brief phrase stating why you are calling the tool) and, whenever your active model ID is known, include `llm_model`.';
 
-const ALLOWED_EXPORT_FORMATS = new Set(['css', 'tailwind', 'scss', 'jsx']);
+const ALLOWED_EXPORT_FORMATS = new Set(['css', 'tailwind', 'scss', 'jsx', 'markdown', 'prompt']);
 const ALLOWED_CHANGE_STATUSES = new Set(['todo', 'in_progress', 'resolved']);
 const SAFE_MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
 

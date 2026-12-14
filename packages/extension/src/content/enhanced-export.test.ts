@@ -108,3 +108,41 @@ test('consolidated Detected replacements emit a dedicated Design system consolid
   assert.ok(md.includes('`var(--radius)`'));
   assert.ok(md.includes('2 occurrences'));
 });
+
+test('exportMarkdown includes Files touched summary when source locations exist', () => {
+  const deps: Record<string, unknown> = {
+    './helpers': {
+      getElementById: () => ({ id: 'hero-cta', tagName: 'BUTTON', className: 'cta' }),
+      generateSelector: (el: { id?: string }) => (el?.id ? `#${el.id}` : '.el'),
+    },
+    './change-tracker': {
+      getStyleChanges: () => [
+        { id: 's1', elementId: 'e1', selector: '#hero-cta', property: 'color', oldValue: '#000', newValue: '#fff', timestamp: 1 },
+        { id: 's2', elementId: 'e2', selector: '.card', property: 'padding', oldValue: '8px', newValue: '16px', timestamp: 2 },
+      ],
+      getTextChanges: () => [
+        { id: 't1', elementId: 'e1', selector: '#hero-cta', oldText: 'Buy', newText: 'Start free', timestamp: 3 },
+      ],
+      getDomChanges: () => [],
+    },
+    './source-detection': {
+      getSourceLocation: (el: { id?: string }) =>
+        el?.id === 'hero-cta'
+          ? { file: 'src/components/Hero.tsx', line: 42 }
+          : { file: 'src/components/Card.tsx', line: 18 },
+    },
+    './root-var-store': { getTokenEdits: () => [] },
+    './token-engine': { getTokenIndex: () => ({ tokens: [] }) },
+  };
+  const mod = { exports: {} as { exportMarkdown: () => string } };
+  runInNewContext(code, {
+    module: mod,
+    require: (name: string) => deps[name],
+    document: { title: 'Source files fixture' },
+    window: { location: { href: 'https://example.test/' } },
+  });
+  const md = mod.exports.exportMarkdown();
+  assert.ok(md.includes('## Files touched'));
+  assert.ok(md.includes('- `src/components/Hero.tsx` (line 42)'));
+  assert.ok(md.indexOf('## Files touched') < md.indexOf('## Changes'));
+});

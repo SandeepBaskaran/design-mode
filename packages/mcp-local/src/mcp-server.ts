@@ -14,7 +14,7 @@ export function createMcpServer(
   options?: CreateMcpServerOptions,
 ): McpServer {
   const server = new McpServer(
-    { name: 'design-mode', version: '3.3.1' },
+    { name: 'design-mode', version: '3.3.2' },
     { instructions: MCP_SERVER_INSTRUCTIONS },
   );
   instrumentLocalServer(server, options?.posthog, options?.logger);
@@ -74,9 +74,9 @@ export function createMcpServer(
 
   server.tool(
     'export_changes',
-    'Emit the user\'s style changes in your preferred format: plain CSS, Tailwind utility classes, nested SCSS, or camelCase JSX inline-style objects. Spring/easing values pass through verbatim because they\'re part of the underlying CSS values.',
+    'Emit the user\'s tracked edits in your preferred format: plain CSS, Tailwind utility classes, nested SCSS, camelCase JSX inline-style objects, or a complete ordered Markdown/prompt summary (`markdown` / `prompt`). Spring/easing values pass through verbatim.',
     {
-      format: z.enum(['css', 'tailwind', 'scss', 'jsx']).describe('Output format'),
+      format: z.enum(['css', 'tailwind', 'scss', 'jsx', 'markdown', 'prompt']).describe('Output format'),
     },
     async ({ format }) => dispatch('export_changes', { format })
   );

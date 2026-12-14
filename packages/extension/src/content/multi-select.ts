@@ -49,6 +49,17 @@ const overlays = new Map<string, HTMLDivElement>();
 
 export function isMultiSelectActive(): boolean { return active; }
 
+let overlaysHidden = false;
+export function setMultiSelectOverlaysVisible(visible: boolean): void {
+  overlaysHidden = !visible;
+  if (!visible) {
+    removeAllOverlays();
+    hideDistance();
+  } else if (active) {
+    refreshOverlays();
+  }
+}
+
 export function getSelectedIds(): string[] {
   return Array.from(selectedIds);
 }
@@ -125,6 +136,11 @@ function removeAllOverlays() {
 }
 
 export function refreshOverlays(): void {
+  if (overlaysHidden) {
+    removeAllOverlays();
+    hideDistance();
+    return;
+  }
   // Drop overlays for de-selected ids.
   for (const id of Array.from(overlays.keys())) {
     if (!selectedIds.has(id)) removeOverlayFor(id);

@@ -8,6 +8,22 @@ versions use [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [3.3.2] — 2026-12-14
+
+### Added
+
+- Standalone esbuild bundle for `@designmode-app/mcp-local` (`dist/bin/cli.cjs`) with `npx -y @designmode-app/mcp-local` support (no repository clone required) and automated npm trusted-publishing release wiring.
+- Guided `setup` and in-panel Send Setup support for **Codex** (`.codex/config.toml`) and **OpenCode** (`opencode.json`), plus `--npx` portable config generation alongside **Claude Code** and **Cursor**.
+- `format: 'prompt'` and `'markdown'` support in `export_changes` across Local and Cloud MCP (`style`, `text`, `attr`, `dom`, `comment`, and `tokenChanges`), plus a `## Files touched` file/line index in `Copy as prompt`.
+
+### Changed
+
+- Updated Local MCP setup prompts, tooltips, `Copy as prompt` description, CLI help, and documentation to reference `npx -y @designmode-app/mcp-local`.
+
+### Fixed
+
+- Hiding **Start Inspecting** (`OFF`) now clears every page overlay (`#dm-select`, `#dm-hover`, `#dm-dim-label`, box-model bands, resize dots, axis/alignment/distance guides, multi-select outlines, computed layout overlay), cancels active move/resize drags, ignores scroll/resize repaints, and restores overlays when inspection is toggled back on while preserving the panel selection.
+
 ## [3.3.1] — 2026-12-05
 
 ### Added

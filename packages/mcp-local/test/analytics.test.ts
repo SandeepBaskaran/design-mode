@@ -141,6 +141,8 @@ test('instrumented local McpServer captures $mcp_initialize, $mcp_tools_list, an
 
 test('inferLocalToolIntent and extractFallbackModelFromMeta keep telemetry bounded', () => {
   assert.equal(inferLocalToolIntent('export_changes', { format: 'tailwind' }), 'Export tracked edits as tailwind');
+  assert.equal(inferLocalToolIntent('export_changes', { format: 'prompt' }), 'Export tracked edits as prompt');
+  assert.equal(inferLocalToolIntent('export_changes', { format: 'markdown' }), 'Export tracked edits as markdown');
   assert.equal(inferLocalToolIntent('export_changes', { format: 'arbitrary_text' }), 'Export tracked edits');
   assert.equal(inferLocalToolIntent('apply_changes', { changes: [{}, {}] }), 'Apply style preview to 2 elements');
   assert.equal(inferLocalToolIntent('unknown_tool', {}), undefined);
