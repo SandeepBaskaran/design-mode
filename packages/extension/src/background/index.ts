@@ -224,12 +224,17 @@ async function dispatchBackgroundRelayMessage(msg: any) {
   postToCloudInbox({
     type: 'RELAY_RESPONSE',
     responseTo: msg.requestId,
-    payload: { error: 'Active browser tab is reloading or unavailable. Try again in a moment.' },
+    payload: {
+      errorCode: 'tab_unavailable_or_reloading',
+      error: 'Active browser tab is reloading or unavailable. Try again in a moment.',
+    },
   });
 }
 
 async function runBackgroundCloudStream(token: string, baseUrl: string, controller: AbortController) {
   let backoff = 1000;
+  let streamErrReported = false;
+  const streamMode = baseUrl.includes('designmode.app') ? 'cloud' : 'self-hosted';
   const current = () => bgCloudSseAbort === controller && !controller.signal.aborted && panelPorts.size > 0;
   while (current()) {
     let reconnectRequested = false;
@@ -256,7 +261,24 @@ async function runBackgroundCloudStream(token: string, baseUrl: string, controll
       });
       if (!current()) { void resp.body?.cancel().catch(() => {}); return; }
       if (!resp.ok || !resp.body || resp.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
-        if (resp.status === 401) { setBgCloudConnected(false); return; }
+        if (resp.status === 401) {
+          setBgCloudConnected(false);
+          if (!streamErrReported) {
+            streamErrReported = true;
+            void analytics.capture({ feature: 'mcp_state', outcome: 'failure', mode: streamMode, reason: 'rejected', error_code: 'auth_token_invalid' });
+          }
+          return;
+        }
+        if (!streamErrReported) {
+          streamErrReported = true;
+          void analytics.capture({
+            feature: 'mcp_state',
+            outcome: 'failure',
+            mode: streamMode,
+            reason: 'unavailable',
+            error_code: resp.status >= 500 ? 'http_5xx' : 'http_4xx',
+          });
+        }
         throw new Error(`stream status ${resp.status}`);
       }
       openedAt = Date.now();
@@ -280,6 +302,7 @@ async function runBackgroundCloudStream(token: string, baseUrl: string, controll
             try { hello = JSON.parse(frame.data); } catch { continue; }
             if (typeof hello?.version !== 'string' || !hello.version || hello.version.length > 64) continue;
             helloReceived = true;
+            streamErrReported = false;
             backoff = 1000;
             setBgCloudConnected(true);
             armIdleTimer();
@@ -557,42 +580,57 @@ browser.storage.onChanged.addListener((changes, area) => {
 
 // `_execute_action` in manifest `commands` invokes `browser.action.onClicked` natively.
 
+const RESTRICTED_URL_RE = /^(chrome|edge|about|moz-extension|chrome-extension|view-source|devtools):|^https:\/\/chromewebstore\.google\.com|^https:\/\/addons\.mozilla\.org/i;
+const DISCONNECTED_TAB_ERR_RE = /receiving end does not exist|could not establish connection|message port closed/i;
+
+async function sendTabMessageWithReinject(tabId: number, message: any): Promise<any> {
+  try {
+    return await browser.tabs.sendMessage(tabId, message);
+  } catch (err) {
+    const raw = String((err as any)?.message || err);
+    if (!DISCONNECTED_TAB_ERR_RE.test(raw)) {
+      return { ok: false, error: raw };
+    }
+    try {
+      const tab = await browser.tabs.get(tabId);
+      if (tab?.url && RESTRICTED_URL_RE.test(tab.url)) {
+        return { ok: false, errorCode: 'restricted_url', error: 'Restricted browser page — open a normal website tab.' };
+      }
+      if (!IS_SAFARI && typeof browser.scripting?.executeScript === 'function') {
+        if (tab?.status === 'loading') {
+          for (let i = 0; i < 4; i++) {
+            await new Promise(r => setTimeout(r, 150));
+            const refreshed = await browser.tabs.get(tabId).catch(() => null);
+            if (!refreshed || refreshed.status !== 'loading') break;
+          }
+        }
+        await injectContentScript(tabId);
+        await browser.tabs.sendMessage(tabId, { type: 'ACTIVATE_DESIGN_MODE' }).catch(() => {});
+        return await browser.tabs.sendMessage(tabId, message);
+      }
+    } catch (retryErr) {
+      return { ok: false, errorCode: 'no_content_script', error: String(retryErr) };
+    }
+    return { ok: false, errorCode: 'no_content_script', error: raw };
+  }
+}
+
 // Helper: forward message to the tab the sending panel is bound to. Captures
 // `currentTargetTab` synchronously (before any await) so concurrent messages
 // don't cross-route; falls back to the last pinned tab, then the active tab.
 async function forwardToPinnedTab(message: any, sendResponse: (response?: any) => void) {
-  const tabId = currentTargetTab ?? pinnedTabId;
+  let tabId = currentTargetTab ?? pinnedTabId;
   if (!tabId) {
     try {
       const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-      if (tab?.id) {
-        const response = await browser.tabs.sendMessage(tab.id, message);
-        sendResponse(response);
-        return;
-      }
+      tabId = tab?.id ?? null;
     } catch {}
-    sendResponse({ error: 'No pinned tab' });
+  }
+  if (!tabId) {
+    sendResponse({ ok: false, errorCode: 'no_active_tab', error: 'No pinned tab' });
     return;
   }
-  try {
-    const response = await browser.tabs.sendMessage(tabId, message);
-    sendResponse(response);
-  } catch (err) {
-    const raw = String((err as any)?.message || err);
-    if (!IS_SAFARI && /receiving end does not exist|could not establish connection|message port closed/i.test(raw) && typeof browser.scripting?.executeScript === 'function') {
-      try {
-        await injectContentScript(tabId);
-        await browser.tabs.sendMessage(tabId, { type: 'ACTIVATE_DESIGN_MODE' }).catch(() => {});
-        const retryResponse = await browser.tabs.sendMessage(tabId, message);
-        sendResponse(retryResponse);
-        return;
-      } catch (retryErr) {
-        sendResponse({ error: String(retryErr) });
-        return;
-      }
-    }
-    sendResponse({ error: String(err) });
-  }
+  sendResponse(await sendTabMessageWithReinject(tabId, message));
 }
 
 async function openRoute(tabId: number | null, url: unknown): Promise<OpenRouteResponse> {
@@ -645,6 +683,19 @@ function dispatchPanelMessage(msg: any, sender: chrome.runtime.MessageSender, se
     }
     if (msg.type === 'DM_ANALYTICS_STOP') analytics.stop();
     else void analytics.capture(msg.event);
+    sendResponse({ ok: true }); return false;
+  }
+  if (msg?.type === 'DM_LOCAL_MCP_ERROR') {
+    if (sender.id !== browser.runtime.id || sender.tab?.id == null) {
+      sendResponse({ ok: false }); return false;
+    }
+    void analytics.capture({
+      feature: 'mcp_state',
+      outcome: 'failure',
+      mode: 'local',
+      reason: msg.reason === 'rejected' ? 'rejected' : 'unavailable',
+      error_code: typeof msg.errorCode === 'string' ? msg.errorCode : 'unknown',
+    });
     sendResponse({ ok: true }); return false;
   }
   if (msg?.type === 'DM_SESSION_STORE') {

@@ -9,6 +9,96 @@ export const MCP_SERVER_INSTRUCTIONS =
 const ALLOWED_EXPORT_FORMATS = new Set(['css', 'tailwind', 'scss', 'jsx', 'markdown', 'prompt']);
 const ALLOWED_CHANGE_STATUSES = new Set(['todo', 'in_progress', 'resolved']);
 const SAFE_MODEL_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/;
+const SAFE_RPC_METHOD_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,63}$/;
+
+export const ALLOWED_ERROR_SUBCODES = new Set([
+  'tab_unavailable_or_reloading',
+  'route_reload_required',
+  'route_not_ready',
+  'no_active_tab',
+  'restricted_url',
+  'selector_not_found',
+  'selector_ambiguous',
+  'screenshot_capture_failed',
+  'comment_not_found',
+  'invalid_status',
+  'undo_unsafe',
+  'no_content_script',
+  'page_disconnected',
+  'extension_disconnected',
+  'extension_timeout',
+  'unknown_browser_error',
+]);
+
+export function classifyCloudToolError(opts: {
+  text?: string;
+  isOnline?: boolean;
+  timedOut?: boolean;
+  relayErrorCode?: string;
+}): { errorType: string; errorSubcode?: string } {
+  const explicitSubcode = typeof opts.relayErrorCode === 'string' && ALLOWED_ERROR_SUBCODES.has(opts.relayErrorCode)
+    ? opts.relayErrorCode
+    : undefined;
+  const text = (opts.text || '').trim();
+  const lower = text.toLowerCase();
+
+  if (opts.timedOut || text.startsWith('Browser offline')) {
+    const errorType = opts.isOnline ? 'extension_timeout' : 'extension_disconnected';
+    return { errorType, errorSubcode: explicitSubcode ?? errorType };
+  }
+  if (text.startsWith('Invalid tool arguments')) return { errorType: 'invalid_args' };
+  if (text.startsWith('Unknown tool')) return { errorType: 'unknown_tool' };
+
+  if (explicitSubcode || text.startsWith('Browser error') || text.startsWith('Screenshot failed')) {
+    return {
+      errorType: 'browser_error',
+      errorSubcode: explicitSubcode ?? classifyBrowserErrorText(lower),
+    };
+  }
+  return { errorType: 'tool_error', errorSubcode: explicitSubcode };
+}
+
+function classifyBrowserErrorText(lower: string): string {
+  if (/reloading or unavailable|tab is reloading/.test(lower)) return 'tab_unavailable_or_reloading';
+  if (/reload the destination route|destination route before editing/.test(lower)) return 'route_reload_required';
+  if (/route rendering is not confirmed|page route changed/.test(lower)) return 'route_not_ready';
+  if (/no active tab|tab closed|no open tab/.test(lower)) return 'no_active_tab';
+  if (/chrome:\/\/|edge:\/\/|about:|moz-extension:|restricted|cannot access|extensions gallery/.test(lower)) {
+    return 'restricted_url';
+  }
+  if (/candidate paths|multiple|ambiguous/.test(lower)) return 'selector_ambiguous';
+  if (/no element|not found|selector.*matched nothing|element.*detached/.test(lower)) return 'selector_not_found';
+  if (/no comment found/.test(lower)) return 'comment_not_found';
+  if (/invalid status/.test(lower)) return 'invalid_status';
+  if (/receiving end does not exist|could not establish connection|no[_ ]?content[_ ]?script/.test(lower)) {
+    return 'no_content_script';
+  }
+  if (/screenshot failed|capturevisibletab|no data returned|unexpected data url/.test(lower)) {
+    return 'screenshot_capture_failed';
+  }
+  if (/cannot safely (undo|redo)/.test(lower)) return 'undo_unsafe';
+  return 'unknown_browser_error';
+}
+
+export function sanitizeRpcMethod(method: unknown): string {
+  if (typeof method !== 'string') return 'missing';
+  const trimmed = method.trim();
+  return SAFE_RPC_METHOD_RE.test(trimmed) ? trimmed : 'invalid';
+}
+
+export function classifyUserAgentHarness(ua: string | undefined): string {
+  const lower = (ua || '').toLowerCase();
+  if (!lower) return 'unknown';
+  if (lower.includes('codex')) return 'codex';
+  if (lower.includes('claude')) return 'claude';
+  if (lower.includes('cursor')) return 'cursor';
+  if (lower.includes('antigravity')) return 'antigravity';
+  if (lower.includes('opencode')) return 'opencode';
+  if (lower.includes('windsurf')) return 'windsurf';
+  if (lower.includes('mcp-remote')) return 'mcp-remote';
+  if (lower.includes('mozilla') || lower.includes('chrome') || lower.includes('safari')) return 'browser';
+  return 'other';
+}
 
 export function scrubMcpEvent<T extends { event?: string; properties?: Record<string, unknown> }>(
   event: T,

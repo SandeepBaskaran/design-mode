@@ -10,7 +10,8 @@
 // ============================================================
 
 const ALLOW_ORIGIN = '*';
-const ALLOW_HEADERS = 'Authorization, Content-Type';
+const ALLOW_HEADERS = 'Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version';
+const EXPOSE_HEADERS = 'Mcp-Session-Id';
 const ALLOW_METHODS = 'GET, POST, OPTIONS';
 const MAX_AGE = '600'; // 10 min preflight cache
 
@@ -19,6 +20,7 @@ export function corsHeaders(): HeadersInit {
     'Access-Control-Allow-Origin': ALLOW_ORIGIN,
     'Access-Control-Allow-Methods': ALLOW_METHODS,
     'Access-Control-Allow-Headers': ALLOW_HEADERS,
+    'Access-Control-Expose-Headers': EXPOSE_HEADERS,
     'Access-Control-Max-Age': MAX_AGE,
   };
 }

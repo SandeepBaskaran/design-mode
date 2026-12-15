@@ -141,7 +141,7 @@ const props = [
 // in send-setup.ts. A closed list: nothing the user types can reach analytics.
 export const SETUP_POPUP_STEPS = [
   'connect_cloud', 'copy_terminal_command', 'copy_mcp_config', 'copy_agent_command',
-  'reconnect', 'recheck', 'switch_to_local', 'switch_to_cloud',
+  'copy_as_prompt', 'reconnect', 'recheck', 'switch_to_local', 'switch_to_cloud',
 ] as const;
 const resolvedVia = ['auto_recheck', 'send_button'];
 // Where a Send to Agent click or Shortcuts popover open came from.
@@ -162,7 +162,9 @@ const errorCodes = [
   'no_active_changes', 'http_4xx', 'http_5xx', 'unavailable', 'rejected', 'unknown',
   // Pre-flight and handoff gates (a refinement of bridge_unreachable / agent_timeout).
   'local_server_offline', 'cloud_token_missing', 'transport_inactive', 'no_agent_connected', 'agent_busy',
-  'route_not_ready', 'undo_unsafe',
+  'route_not_ready', 'route_reload_required', 'undo_unsafe',
+  'tab_unavailable_or_reloading', 'no_active_tab', 'selector_not_found', 'selector_ambiguous',
+  'screenshot_capture_failed', 'comment_not_found', 'invalid_status', 'extension_disconnected',
   'no_matching_layers', 'clipboard_denied', 'download_blocked',
   // The page script was reached but went away or threw before it answered.
   'page_disconnected', 'page_script_error',

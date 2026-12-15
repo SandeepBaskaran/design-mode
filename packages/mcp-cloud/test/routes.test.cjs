@@ -229,6 +229,12 @@ test('api/mcp handles GET 405, OPTIONS 204, parse errors (-32700), ping, unknown
     assert.equal(badApplyEvent.properties.$mcp_error_type, 'invalid_args');
     assert.equal(badApplyEvent.properties.$mcp_intent_source, 'inferred');
     assert.ok(events.some(e => e.event === '$mcp_unknown_tool' && e.properties?.$mcp_tool_name === 'does_not_exist'));
+
+    const protoErrors = events.filter(e => e.event === 'dm_mcp_protocol_error').map(e => e.properties.error_code);
+    assert.ok(protoErrors.includes('http_method_not_allowed'));
+    assert.ok(protoErrors.includes('auth_missing_token'));
+    assert.ok(protoErrors.includes('json_parse_error'));
+    assert.ok(protoErrors.includes('rpc_method_not_found'));
   } finally {
     globalThis.fetch = prevFetch;
     if (prevToken === undefined) delete process.env.POSTHOG_PROJECT_TOKEN;

@@ -94,6 +94,30 @@ const BTN = 'padding:6px 10px;border-radius:6px;font-size:11px;font-family:inher
 const BTN_SECONDARY = BTN + 'background:var(--dm-btn-bg);border:1px solid var(--dm-btn-border);color:var(--dm-text);';
 const BTN_PRIMARY = BTN + 'background:var(--dm-accent-bg);border:1px solid var(--dm-accent-border);color:var(--dm-accent);font-weight:600;';
 
+function remoteClientSnippets(m: Pick<SendSetupModel, 'mcpConfig' | 'mcpConfigDisplay' | 'cloudUrl'>): {
+  claudeCmdShown: string; claudeCmd: string;
+  codexShown: string; codex: string;
+  opencodeShown: string; opencode: string;
+} | null {
+  try {
+    const parsed = JSON.parse(m.mcpConfig || '{}');
+    const url: string = parsed?.mcpServers?.['design-mode']?.url || ((m.cloudUrl || '').replace(/\/$/, '') + '/mcp');
+    const authHeader: string = parsed?.mcpServers?.['design-mode']?.headers?.Authorization || '';
+    const maskedParsed = JSON.parse(m.mcpConfigDisplay || '{}');
+    const maskedAuth: string = maskedParsed?.mcpServers?.['design-mode']?.headers?.Authorization || authHeader;
+    const claude = (a: string) => `claude mcp add --transport http design-mode ${url}${a ? ` --header "Authorization: ${a}"` : ''}`;
+    const codex = (a: string) => `[mcp_servers.design-mode]\nurl = "${url}"${a ? `\nhttp_headers = { Authorization = "${a}" }` : ''}`;
+    const opencode = (a: string) => JSON.stringify({
+      mcp: { 'design-mode': { type: 'remote', url, ...(a ? { headers: { Authorization: a } } : {}) } },
+    }, null, 2);
+    return {
+      claudeCmdShown: claude(maskedAuth), claudeCmd: claude(authHeader),
+      codexShown: codex(maskedAuth), codex: codex(authHeader),
+      opencodeShown: opencode(maskedAuth), opencode: opencode(authHeader),
+    };
+  } catch { return null; }
+}
+
 export function renderSendSetupDialog(m: SendSetupModel, deps: SendSetupDeps): string {
   const { esc, icon } = deps;
   const step = sendSetupStep(m);
@@ -125,7 +149,9 @@ export function renderSendSetupDialog(m: SendSetupModel, deps: SendSetupDeps): s
     title = rejected ? 'Reconnect Design Mode to your agent' : 'Connect Design Mode to your agent';
     intro = rejected
       ? 'The server did not accept this browser’s device token, so nothing was sent. Create a fresh anonymous token below.'
-      : 'Nothing was sent yet — your browser just needs a one-time anonymous token before your agent can read your edits.';
+      : (m.registering
+          ? 'Connecting your browser to Design Mode Cloud automatically — no account or login needed.'
+          : 'Nothing was sent yet — your browser just needs a one-time anonymous token before your agent can read your edits.');
     body =
       (selfHosted
         ? '<label style="display:flex;flex-direction:column;gap:4px;font-size:11px;font-weight:600;color:var(--dm-text);">Server URL' +
@@ -173,13 +199,22 @@ export function renderSendSetupDialog(m: SendSetupModel, deps: SendSetupDeps): s
   } else if (step === 'add-agent') {
     title = 'Add Design Mode to your coding agent';
     intro = (m.mode === 'local' ? 'The local server is running' : 'The relay is connected') + ', but no coding agent is using it yet. Nothing was sent.';
+    const remoteSnippets = m.mode === 'local' ? null : remoteClientSnippets(m);
     body =
       stepList([
-        'Copy the config below and paste it into your agent’s MCP settings (Claude Code, Cursor, Windsurf, …).',
+        'Copy the config below and paste it into your agent’s MCP settings (Claude Code, Cursor, Codex, OpenCode, …).',
         'Restart the agent, then run ' + code('/design-mode') + ' in it (save that command first — see below).',
         'This window turns green as soon as the agent connects.',
       ]) +
       copyBlock('MCP config', m.mcpConfigDisplay, m.mcpConfig, 'copy_mcp_config') +
+      (remoteSnippets
+        ? '<details style="font-size:11px;color:var(--dm-text-secondary);"><summary style="cursor:pointer;color:var(--dm-text);">Using Codex, Claude Code CLI, or OpenCode?</summary>' +
+          '<div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">' +
+          copyBlock('Claude Code CLI', remoteSnippets.claudeCmdShown, remoteSnippets.claudeCmd, 'copy_mcp_config') +
+          copyBlock('Codex (.codex/config.toml)', remoteSnippets.codexShown, remoteSnippets.codex, 'copy_mcp_config') +
+          copyBlock('OpenCode (opencode.json)', remoteSnippets.opencodeShown, remoteSnippets.opencode, 'copy_mcp_config') +
+          '</div></details>'
+        : '') +
       '<details style="font-size:11px;color:var(--dm-text-secondary);"><summary style="cursor:pointer;color:var(--dm-text);">First time? Save the /design-mode command</summary>' +
       '<div style="display:flex;flex-direction:column;gap:6px;margin-top:6px;">' +
       p('Copy it, then save it as a file in your project at the path shown for your agent.') +
@@ -214,5 +249,9 @@ export function renderSendSetupDialog(m: SendSetupModel, deps: SendSetupDeps): s
       ? '<button type="button" data-dm-action="send-setup-close" style="' + BTN_SECONDARY + 'flex:1;">Back</button>'
       : '<button type="button" data-dm-action="send-setup-recheck" data-dm-setup-step="recheck" style="' + BTN_SECONDARY + 'flex:1;">Re-check</button>') +
     '<button type="button" data-dm-action="send-setup-send" ' + (canSend ? '' : 'disabled aria-disabled="true" ') + 'style="' + BTN_PRIMARY + 'flex:1;' + (canSend ? '' : 'opacity:.5;cursor:default;') + '">Send to agent</button>' +
-    '</div></div></div>';
+    '</div>' +
+    (!canSend && m.changeCount > 0
+      ? '<button type="button" data-dm-action="send-setup-copy-prompt" data-dm-setup-step="copy_as_prompt" style="background:none;border:none;padding:2px 0 0;color:var(--dm-text-secondary);font-size:10px;font-family:inherit;cursor:pointer;text-decoration:underline;align-self:center;">Prefer not to configure MCP? Copy as prompt instead</button>'
+      : '') +
+    '</div></div>';
 }

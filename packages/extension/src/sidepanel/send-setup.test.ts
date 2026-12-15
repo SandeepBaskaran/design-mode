@@ -83,6 +83,10 @@ describe('Send to Agent setup dialog', () => {
     assert.match(out, /data-dm-action="copy-agent-command" data-dm-tool="claude"/);
     assert.match(out, /\/design-mode/);
     assert.match(out, /waiting for your agent/);
+    assert.match(out, /Using Codex, Claude Code CLI, or OpenCode\?/);
+    assert.match(out, /http_headers = \{ Authorization = &quot;Bearer dm_sec…&quot; \}/);
+    assert.match(out, /Prefer not to configure MCP\? Copy as prompt instead/);
+    assert.match(out, /data-dm-action="send-setup-copy-prompt" data-dm-setup-step="copy_as_prompt"/);
   });
 
   it('restricted pages explain what to do without a navigation control', () => {
