@@ -5,6 +5,9 @@
   "type": "module",
   "description": "Hosted multi-tenant MCP server for Design Mode — deploys to Vercel, relays between coding agents and the browser extension via Upstash Redis Streams.",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.22.0"
+  },
   "scripts": {
     "dev": "npx vercel dev",
     "build": "tsc --noEmit",
@@ -13,13 +16,13 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@posthog/mcp": "^1.10.0",
-    "posthog-node": "^6.3.0",
+    "@posthog/mcp": "^1.15.0",
+    "posthog-node": "^6.9.0",
     "redis": "^4.7.0",
     "zod": "3.25.76"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "typescript": "^5.7.0"
   }
 }

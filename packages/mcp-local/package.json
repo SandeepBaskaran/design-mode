@@ -19,7 +19,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=22.22.0"
   },
   "scripts": {
     "dev": "tsx watch src/bin/cli.ts",
@@ -32,14 +32,14 @@
   "devDependencies": {
     "@design-mode/shared": "*",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "@posthog/mcp": "^1.10.0",
-    "@types/node": "^22.20.7",
+    "@posthog/mcp": "^1.15.0",
+    "@types/node": "^22.20.8",
     "@types/ws": "^8.18.2",
     "esbuild": "0.28.2",
-    "posthog-node": "^6.3.0",
+    "posthog-node": "^6.9.0",
     "tsx": "^4.23.15",
     "typescript": "^5.7.0",
-    "ws": "^8.23.1",
+    "ws": "^8.23.2",
     "zod": "3.25.76"
   },
   "publishConfig": {
