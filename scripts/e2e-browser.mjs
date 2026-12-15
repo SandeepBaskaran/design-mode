@@ -326,7 +326,7 @@ async function runExtensionE2E(scratchDir) {
       8_000,
     );
     await inspectBtn.click();
-    assert.equal(await inspectBtn.getAttribute('aria-pressed'), 'false');
+    await until(async () => (await inspectBtn.getAttribute('aria-pressed')) === 'false', 8_000);
     await until(
       async () => await page.evaluate(() => {
         const displayHidden = ['dm-select', 'dm-hover', 'dm-dim-label'].every((id) => {
@@ -343,7 +343,7 @@ async function runExtensionE2E(scratchDir) {
     );
     assert.ok((await panel.locator('#dm-root').textContent())?.includes('hero-title'), 'Panel selection should stay active when inspect is toggled off');
     await inspectBtn.click();
-    assert.equal(await inspectBtn.getAttribute('aria-pressed'), 'true');
+    await until(async () => (await inspectBtn.getAttribute('aria-pressed')) === 'true', 8_000);
     await until(
       async () => (await page.locator('#dm-select').evaluate((el) => getComputedStyle(el).display)) !== 'none',
       8_000,
