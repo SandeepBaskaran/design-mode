@@ -11,7 +11,7 @@ const result = await build({
   outfile: 'dist/bin/cli.cjs',
   bundle: true,
   platform: 'node',
-  target: 'node18',
+  target: 'node22',
   format: 'cjs',
   external: ['bufferutil', 'utf-8-validate'],
   legalComments: 'inline',

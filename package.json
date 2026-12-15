@@ -42,7 +42,7 @@
     "clean": "rm -rf packages/*/dist packages/*/build website/.next website/out"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.22.0"
   },
   "dependencies": {
     "sass": "^1.109.0",

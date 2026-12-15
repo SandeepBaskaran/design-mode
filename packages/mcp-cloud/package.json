@@ -5,6 +5,9 @@
   "type": "module",
   "description": "Hosted multi-tenant MCP server for Design Mode — deploys to Vercel, relays between coding agents and the browser extension via Upstash Redis Streams.",
   "license": "MIT",
+  "engines": {
+    "node": ">=22.22.0"
+  },
   "scripts": {
     "dev": "npx vercel dev",
     "build": "tsc --noEmit",

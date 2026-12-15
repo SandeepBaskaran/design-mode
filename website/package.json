@@ -2,6 +2,9 @@
   "name": "design-mode-website",
   "version": "3.3.2",
   "private": true,
+  "engines": {
+    "node": ">=22.22.0"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
