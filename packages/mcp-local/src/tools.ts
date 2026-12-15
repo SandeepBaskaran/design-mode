@@ -1,6 +1,21 @@
 import { state, type StyleChange } from './state.js';
-import { requestFromExtension, isExtensionConnected } from './websocket-server.js';
+import { requestFromExtension, isExtensionConnected, sendToExtension } from './websocket-server.js';
 import { stopFeedbackSession, waitForHandoff, type ToolExtra } from './feedback-session.js';
+
+function reportLocalToolError(errorCode: string, reason: 'rejected' | 'unavailable' = 'unavailable') {
+  try {
+    sendToExtension({ type: 'LOCAL_MCP_TOOL_ERROR', errorCode, reason });
+  } catch { /* non-fatal */ }
+}
+
+function classifyLocalExtensionError(e: any): string {
+  const msg = String(e?.message || e || '').toLowerCase();
+  if (/not connected/.test(msg)) return 'extension_disconnected';
+  if (/timed out/.test(msg)) return 'agent_timeout';
+  if (/reload the destination route/.test(msg)) return 'route_reload_required';
+  if (/navigate to the requested route/.test(msg)) return 'route_not_ready';
+  return 'unknown';
+}
 
 function toKebab(s: string): string {
   return s.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
@@ -178,6 +193,7 @@ async function applyChanges(args: Record<string, unknown>): Promise<ToolResult> 
     const totalEls = res?.totalEls ?? 0;
     return { content: [{ type: 'text', text: `Applied ${totalProps} style change${totalProps === 1 ? '' : 's'} to ${totalEls} element${totalEls === 1 ? '' : 's'}.` }] };
   } catch (e: any) {
+    reportLocalToolError(classifyLocalExtensionError(e), 'unavailable');
     return { content: [{ type: 'text', text: `Failed to apply changes: ${e?.message || e}` }], isError: true };
   }
 }
@@ -248,10 +264,12 @@ async function markCommentResolved(args: Record<string, unknown>): Promise<ToolR
   try {
     const res = await requestFromExtension<{ ok?: boolean }>('MARK_COMMENT_RESOLVED', { commentId, resolved });
     if (!res?.ok) {
+      reportLocalToolError('comment_not_found', 'rejected');
       return { content: [{ type: 'text', text: `No comment found with id ${commentId}.` }], isError: true };
     }
     return { content: [{ type: 'text', text: `Comment ${commentId} marked ${resolved ? 'resolved' : 'open'}.` }] };
   } catch (e: any) {
+    reportLocalToolError(classifyLocalExtensionError(e), 'unavailable');
     return { content: [{ type: 'text', text: `Failed to update comment: ${e?.message || e}` }], isError: true };
   }
 }
@@ -304,9 +322,12 @@ async function getScreenshot(args: Record<string, unknown>): Promise<ToolResult>
     const payload = await requestFromExtension<{
       dataUrl?: string;
       error?: string;
+      errorCode?: string;
       candidates?: Array<{ path: string; label: string }>;
     }>('CAPTURE_SCREENSHOT', { selector, elementId, commentId });
     if (payload?.error || !payload?.dataUrl) {
+      const code = payload?.errorCode || (payload?.candidates?.length ? 'selector_ambiguous' : 'screenshot_capture_failed');
+      reportLocalToolError(code, 'rejected');
       let text = `Screenshot failed: ${payload?.error || 'no data returned'}`;
       if (payload?.candidates && payload.candidates.length > 0) {
         text += '\n\nCandidate paths (pick one and call get_screenshot again):';
@@ -332,6 +353,7 @@ async function getScreenshot(args: Record<string, unknown>): Promise<ToolResult>
       ],
     };
   } catch (e: any) {
+    reportLocalToolError(classifyLocalExtensionError(e), 'unavailable');
     return {
       content: [{ type: 'text', text: `Screenshot failed: ${e?.message || String(e)}` }],
       isError: true,

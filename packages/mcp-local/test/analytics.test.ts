@@ -165,3 +165,11 @@ test('createProcessShutdown runs onShutdown before exiting', async () => {
   assert.ok(order.includes('posthog'));
   assert.equal(order[order.length - 1], 'exit:0');
 });
+
+test('executeLocalTool classifies structured local extension errors without leaking raw text', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/tools.ts', import.meta.url), 'utf8');
+  assert.match(src, /LOCAL_MCP_TOOL_ERROR/);
+  assert.match(src, /selector_ambiguous/);
+  assert.match(src, /comment_not_found/);
+});

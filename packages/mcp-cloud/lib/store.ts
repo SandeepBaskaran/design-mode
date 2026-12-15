@@ -21,7 +21,10 @@ import { logEvent } from './log.js';
 
 export const STREAM_TTL_S = 60;
 export const SNAPSHOT_TTL_S = 1800; // 30 minutes
+export const CLIENT_INFO_TTL_S = 86_400; // 24 hours
 export const POLL_INTERVAL_MS = 250;
+export const ACTIVE_POLL_MS = 50;
+export const RESPONSE_POLL_MS = 50;
 
 export function inboundKey(tenantId: string): string { return `inbound:${tenantId}`; }
 export function responseKey(tenantId: string, requestId: string): string { return `resp:${tenantId}:${requestId}`; }
@@ -71,7 +74,9 @@ export async function* readInbound(opts: {
 }): AsyncGenerator<RelayMessage, void, void> {
   const c = await kv();
   const key = inboundKey(opts.tenantId);
-  const pollMs = opts.pollMs ?? POLL_INTERVAL_MS;
+  const idlePollMs = opts.pollMs ?? POLL_INTERVAL_MS;
+  const activePollMs = Math.min(idlePollMs, ACTIVE_POLL_MS);
+  let activeTicks = 0;
   while (!opts.signal?.aborted) {
     if (opts.isAuthorized && !(await opts.isAuthorized())) return;
     if (opts.signal?.aborted) return;
@@ -87,11 +92,16 @@ export async function* readInbound(opts: {
         try { yield JSON.parse(item) as RelayMessage; }
         catch { logEvent('relay.inbound.malformed', { tenantId: opts.tenantId, byteCount: Buffer.byteLength(item, 'utf8') }); }
       }
+      if (items.length > 0) activeTicks = 10;
       drained = items.length === 0;
     } catch {
       drained = true;
     }
-    if (drained) await new Promise(r => setTimeout(r, pollMs));
+    if (drained) {
+      const waitMs = activeTicks > 0 ? activePollMs : idlePollMs;
+      if (activeTicks > 0) activeTicks--;
+      await new Promise(r => setTimeout(r, waitMs));
+    }
   }
 }
 
@@ -105,7 +115,7 @@ export async function awaitResponse(tenantId: string, requestId: string, timeout
       try { await c.del(key); } catch { /* non-fatal */ }
       try { return JSON.parse(raw) as RelayMessage; } catch { return { type: 'invalid' }; }
     }
-    await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
+    await new Promise(r => setTimeout(r, Math.min(RESPONSE_POLL_MS, Math.max(10, deadline - Date.now()))));
   }
   throw new Error('Timed out waiting for extension response.');
 }
@@ -157,7 +167,7 @@ export async function saveSessionClientInfo(
   try {
     const c = await kv();
     const payload: SessionClientInfo = info.version ? { name: info.name, version: info.version } : { name: info.name };
-    await c.set(clientInfoKey(tenantId, sessionId), JSON.stringify(payload), { EX: SNAPSHOT_TTL_S });
+    await c.set(clientInfoKey(tenantId, sessionId), JSON.stringify(payload), { EX: CLIENT_INFO_TTL_S });
   } catch {
     /* non-fatal */
   }

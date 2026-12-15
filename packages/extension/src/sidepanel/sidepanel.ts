@@ -1882,6 +1882,7 @@ async function applyStyle(property: string, value: string, preserveEffectSlots =
     setOverlayEntries(id, list);
     return applyStyle('__effect_overlay', serializeOverlayEntries(list), false, operation);
   }
+  if (!info?.id && !info?.selector) return;
   // Keep single-property edits on the selection-aware path. Content owns
   // each target's hidden metadata and records CSS + metadata as one gesture.
   const res = await operation.wait(send(preserveEffectSlots
@@ -1899,7 +1900,7 @@ async function applyStyle(property: string, value: string, preserveEffectSlots =
 // every state" feeling. One message, one re-paint, one render.
 async function applyStylesBatch(changes: Array<{ property: string; value: string }>, groupLabel?: string, removedEffect?: { chain: CssEffectChain; index: number }, operation = beginInspectorOperation()) {
   operation.assertCurrent();
-  if (changes.length === 0) return;
+  if (changes.length === 0 || (!info?.id && !info?.selector)) return;
   changes = withHiddenEffects(changes, false, removedEffect);
   const res = await operation.wait(send({ type: 'SP_APPLY_STYLES', changes, groupLabel, elementId: info?.id, selector: info?.selector }, operation));
   if (res.info) info = res.info;
@@ -2304,9 +2305,37 @@ async function selectChild(operation = beginInspectorOperation(), usedShortcut =
   render();
 }
 async function undoAction(operation = beginInspectorOperation(), usedShortcut = false) {
-  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_UNDO', analyticsUsedShortcut: usedShortcut }, operation)); if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; if (res.comments) comments = res.comments; if (res.info) info = res.info; undoCount = res.undoCount ?? Math.max(0, undoCount - 1); redoCount = res.redoCount ?? redoCount + 1; render(); await operation.wait(refreshDomTree(operation)); await operation.wait(refreshChanges(operation)); }
+  operation.assertCurrent();
+  const res = await operation.wait(send({ type: 'SP_UNDO', analyticsUsedShortcut: usedShortcut }, operation));
+  if (res.styleChanges) styleChanges = res.styleChanges;
+  if (res.textChanges) textChanges = res.textChanges;
+  if (res.domChanges) domChanges = res.domChanges;
+  if (res.comments) comments = res.comments;
+  if (res.info) info = res.info;
+  undoCount = typeof res.undoCount === 'number' ? res.undoCount : Math.max(0, undoCount - 1);
+  redoCount = typeof res.redoCount === 'number' ? res.redoCount : redoCount + 1;
+  render();
+  if (res.error) showCaptureToast('error', 'Page changed — skipped unrecoverable DOM undo.');
+  else if (typeof res.skippedStale === 'number' && res.skippedStale > 0) showCaptureToast('success', 'Skipped ' + res.skippedStale + ' changed DOM step(s)');
+  await operation.wait(refreshDomTree(operation));
+  await operation.wait(refreshChanges(operation));
+}
 async function redoAction(operation = beginInspectorOperation(), usedShortcut = false) {
-  operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_REDO', analyticsUsedShortcut: usedShortcut }, operation)); if (res.styleChanges) styleChanges = res.styleChanges; if (res.textChanges) textChanges = res.textChanges; if (res.domChanges) domChanges = res.domChanges; if (res.comments) comments = res.comments; if (res.info) info = res.info; undoCount = res.undoCount ?? undoCount + 1; redoCount = res.redoCount ?? Math.max(0, redoCount - 1); render(); await operation.wait(refreshDomTree(operation)); await operation.wait(refreshChanges(operation)); }
+  operation.assertCurrent();
+  const res = await operation.wait(send({ type: 'SP_REDO', analyticsUsedShortcut: usedShortcut }, operation));
+  if (res.styleChanges) styleChanges = res.styleChanges;
+  if (res.textChanges) textChanges = res.textChanges;
+  if (res.domChanges) domChanges = res.domChanges;
+  if (res.comments) comments = res.comments;
+  if (res.info) info = res.info;
+  undoCount = typeof res.undoCount === 'number' ? res.undoCount : undoCount + 1;
+  redoCount = typeof res.redoCount === 'number' ? res.redoCount : Math.max(0, redoCount - 1);
+  render();
+  if (res.error) showCaptureToast('error', 'Page changed — skipped unrecoverable DOM redo.');
+  else if (typeof res.skippedStale === 'number' && res.skippedStale > 0) showCaptureToast('success', 'Skipped ' + res.skippedStale + ' changed DOM step(s)');
+  await operation.wait(refreshDomTree(operation));
+  await operation.wait(refreshChanges(operation));
+}
 async function moveLayer(dir: 'up' | 'down', operation = beginInspectorOperation()) {
   operation.assertCurrent(); const res = await operation.wait(send({ type: 'SP_DOM_ACTION', action: 'move-' + dir }, operation)); if (res.domChanges) domChanges = res.domChanges; await operation.wait(refreshDomTree(operation)); }
 // Briefly swap an action button's contents to a check + confirmation label,
@@ -2515,7 +2544,7 @@ async function takeScreenshot(operation = beginInspectorOperation(), usedShortcu
   if (clipboardOk && downloadOk && wantClipboard && wantDownload) showCaptureToast('success', 'Copied & download requested: ' + filename);
   else if (clipboardOk && wantClipboard) showCaptureToast('success', 'Copied to clipboard');
   else if (downloadOk && wantDownload) showCaptureToast('success', 'Download requested: ' + filename);
-  else showCaptureToast('error', IS_SAFARI ? 'Clipboard unavailable. Choose Download in Screenshot Capture settings and retry.' : 'Capture failed');
+  else showCaptureToast('error', IS_SAFARI ? 'Clipboard unavailable. Choose Download in Screenshot Capture settings and retry.' : 'Clipboard blocked — allow clipboard access or switch Capture Mode to Download in Settings');
 }
 let commentSubmitting = false;
 async function submitComment(operation = beginInspectorOperation()) {
@@ -2668,13 +2697,20 @@ async function copyTextWithFallback(text: string): Promise<void> {
 
 async function copyPrompt(operation = beginInspectorOperation()) {
   operation.assertCurrent();
+  if (siteChangeCount() === 0) {
+    showCaptureToast('error', 'Make an edit or comment first to copy a prompt.');
+    return;
+  }
   const copyContext = { change_count_bucket: changeCountBucket(siteChangeCount()), page_scheme: pageSchemeFromUrl(boundPageUrl) };
+  let exportRes: any;
   const output = operation.wait(send({ type: 'SP_EXPORT', format: 'markdown', scope: 'site', silentAnalytics: true }, operation))
-    .then(res => res.output || res.markdown || '');
+    .then(res => { exportRes = res; return res?.output || res?.markdown || ''; });
   const safariCopy = IS_SAFARI ? writeInspectorTextClipboard(output) : null;
   const text = await operation.wait(output);
   if (!text) {
-    trackFeature({ feature: 'copy_prompt', outcome: 'clipboard_failed', reason: 'rejected', error_code: 'no_active_changes', ...copyContext });
+    const code = exportRes?.error ? classifyErrorCode(exportRes) : 'no_active_changes';
+    trackFeature({ feature: 'copy_prompt', outcome: 'clipboard_failed', reason: 'rejected', error_code: code, ...copyContext });
+    showCaptureToast('error', exportRes?.error ? 'Could not copy prompt — reload the page and try again' : 'Make an edit or comment first to copy a prompt.');
     return;
   }
   if (safariCopy) {
@@ -11535,6 +11571,11 @@ function setupDelegation() {
             () => showCaptureToast('success', 'Copied — paste it where the steps say'),
             () => showCaptureToast('error', 'Copy failed — select the text and copy it'),
           );
+          break;
+        }
+        case 'send-setup-copy-prompt': {
+          closeSendSetup(false);
+          runInspectorAction(copyPrompt(operation));
           break;
         }
         case 'send-setup-send': {

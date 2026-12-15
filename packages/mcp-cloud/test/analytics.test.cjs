@@ -385,3 +385,120 @@ test('mcp-cloud infers structural intent when context is omitted, resolves fallb
     else process.env.POSTHOG_PROJECT_TOKEN = prevToken;
   }
 });
+
+test('initialize mints Mcp-Session-Id to stitch initialize/tools_list/tools_call and offline empty get_changes avoids error', async () => {
+  const prevToken = process.env.POSTHOG_PROJECT_TOKEN;
+  const prevFetch = globalThis.fetch;
+  process.env.POSTHOG_PROJECT_TOKEN = 'phc_test_session_stitch_123';
+  const capturedBatches = [];
+  globalThis.fetch = async (url, init) => {
+    if (isPosthogUrl(url)) {
+      const body = decodeBody(init?.body);
+      capturedBatches.push(body);
+      const results = {};
+      for (const item of body.batch || []) if (item?.uuid) results[item.uuid] = { result: 'ok' };
+      return new Response(JSON.stringify({ results }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error(`Unexpected fetch to ${url}`);
+  };
+  try {
+    const f = loadMcpCloud();
+    const auth = f.load('lib/auth.ts');
+    await auth.storeToken('dm_stitch_tok', 't_stitch');
+    const mcp = f.load('api/mcp.ts');
+    const analytics = f.load('lib/analytics.ts');
+
+    // No incoming Mcp-Session-Id header: server must mint and expose it.
+    const initRes = await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer dm_stitch_tok', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2026-07-28', clientInfo: { name: 'codex-mcp-client', version: '2.1.0' } },
+      }),
+    }));
+    assert.equal(initRes.status, 200);
+    const issuedSession = initRes.headers.get('mcp-session-id');
+    assert.ok(issuedSession, 'initialize should return Mcp-Session-Id header');
+    assert.match(initRes.headers.get('access-control-expose-headers') || '', /Mcp-Session-Id/i);
+
+    await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer dm_stitch_tok',
+        'content-type': 'application/json',
+        'mcp-session-id': issuedSession,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    }));
+
+    // Offline get_changes with NO prior snapshot succeeds gracefully with empty edits.
+    const emptyChangesRes = await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer dm_stitch_tok',
+        'content-type': 'application/json',
+        'mcp-session-id': issuedSession,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'get_changes', arguments: {} } }),
+    }));
+    const emptyChangesJson = await emptyChangesRes.json();
+    assert.equal(emptyChangesJson.result.isError, undefined);
+    const emptyData = JSON.parse(emptyChangesJson.result.content[0].text);
+    assert.equal(emptyData.extensionConnected, false);
+    assert.equal(emptyData.cached, false);
+    assert.deepEqual(emptyData.styleChanges, []);
+
+    // Offline apply_changes fails fast with extension_disconnected error type.
+    const offlineMutateRes = await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer dm_stitch_tok',
+        'content-type': 'application/json',
+        'mcp-session-id': issuedSession,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'apply_changes', arguments: { routeKey: 'https://example.com', changes: [] } },
+      }),
+    }));
+    const offlineMutateJson = await offlineMutateRes.json();
+    assert.equal(offlineMutateJson.result.isError, true);
+
+    const events = capturedBatches.flatMap(b => Array.isArray(b.batch) ? b.batch : [b]);
+    const initEv = events.find(e => e.event === '$mcp_initialize');
+    const listEv = events.find(e => e.event === '$mcp_tools_list');
+    const getEv = events.find(e => e.event === '$mcp_tool_call' && e.properties?.$mcp_tool_name === 'get_changes');
+    const errEv = events.find(e => e.event === '$mcp_tool_call' && e.properties?.$mcp_tool_name === 'apply_changes');
+
+    assert.ok(initEv, '2026-07-28 initialize should be captured');
+    assert.equal(listEv.properties.$session_id, initEv.properties.$session_id);
+    assert.equal(getEv.properties.$session_id, initEv.properties.$session_id);
+    assert.equal(listEv.properties.$mcp_client_name, 'codex-mcp-client');
+    assert.equal(getEv.properties.$mcp_client_name, 'codex-mcp-client');
+    assert.equal(getEv.properties.was_extension_online, false);
+    assert.equal(getEv.properties.used_cached_snapshot, false);
+
+    assert.equal(errEv.properties.$mcp_is_error, true);
+    assert.equal(errEv.properties.$mcp_error_type, 'extension_disconnected');
+    assert.equal(errEv.properties.$mcp_error_subcode, 'extension_disconnected');
+
+    // Direct error classification helper checks
+    assert.deepEqual(
+      analytics.classifyCloudToolError({ text: 'Browser offline.', isOnline: true, timedOut: true }),
+      { errorType: 'extension_timeout', errorSubcode: 'extension_timeout' },
+    );
+    assert.deepEqual(
+      analytics.classifyCloudToolError({ text: 'Browser error: foo', relayErrorCode: 'undo_unsafe' }),
+      { errorType: 'browser_error', errorSubcode: 'undo_unsafe' },
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.POSTHOG_PROJECT_TOKEN;
+    else process.env.POSTHOG_PROJECT_TOKEN = prevToken;
+  }
+});

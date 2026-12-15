@@ -1751,14 +1751,24 @@ function dispatchIncoming(msg: any) {
       applyFeedbackSessionPush(msg.payload ?? null);
       return;
     }
+    if (msg.type === 'LOCAL_MCP_TOOL_ERROR' && typeof msg.errorCode === 'string') {
+      try {
+        browser.runtime.sendMessage({
+          type: 'DM_LOCAL_MCP_ERROR',
+          errorCode: msg.errorCode,
+          reason: msg.reason === 'rejected' ? 'rejected' : 'unavailable',
+        }).catch(() => {});
+      } catch {}
+      return;
+    }
     if (msg.type === 'APPLY_CHANGES' && msg.payload) {
       if (!canEditRoute()) {
-        if (msg.requestId) sendRelayResponse(msg.requestId, { ok: false, error: 'Reload the destination route before editing' });
+        if (msg.requestId) sendRelayResponse(msg.requestId, { ok: false, errorCode: 'route_reload_required', error: 'Reload the destination route before editing' });
         return;
       }
       const requestedUrl = msg.payload.routeKey || msg.payload.pageUrl;
       if (routeIdentity(location.href).url !== activeRouteUrl || (requestedUrl && routeIdentity(requestedUrl).url !== activeRouteUrl)) {
-        if (msg.requestId) sendRelayResponse(msg.requestId, { error: 'Navigate to the requested route before applying changes' });
+        if (msg.requestId) sendRelayResponse(msg.requestId, { errorCode: 'route_not_ready', error: 'Navigate to the requested route before applying changes' });
         return;
       }
       // Cloud may send `{ changes: [...] }` (ack-expected) or a single
@@ -2091,38 +2101,44 @@ async function handleScreenshotRequest(
 ) {
   let dataUrl: string | null = null;
   let error: string | undefined;
+  let errorCode: string | undefined;
   let candidates: Array<{ path: string; label: string }> | undefined;
   try {
     if (payload.commentId) {
       const comment = (await loadComments()).find(c => c.id === payload.commentId);
       if (!comment) {
         error = `Comment "${payload.commentId}" not found`;
+        errorCode = 'comment_not_found';
       } else if (comment.region) {
         dataUrl = await captureRegionScreenshot(comment.region);
-        if (!dataUrl) error = 'Region is off-screen — scroll it into view and retry';
+        if (!dataUrl) { error = 'Region is off-screen — scroll it into view and retry'; errorCode = 'screenshot_capture_failed'; }
       } else if (comment.elementId) {
         dataUrl = await captureElementScreenshot(comment.elementId);
-        if (!dataUrl) error = `Comment's element "${comment.elementId}" not found`;
+        if (!dataUrl) { error = `Comment's element "${comment.elementId}" not found`; errorCode = 'selector_not_found'; }
       } else {
         error = 'Comment has no region or element to capture';
+        errorCode = 'selector_not_found';
       }
     } else if (payload.elementId) {
       dataUrl = await captureElementScreenshot(payload.elementId);
-      if (!dataUrl) error = `Element with id "${payload.elementId}" not found`;
+      if (!dataUrl) { error = `Element with id "${payload.elementId}" not found`; errorCode = 'selector_not_found'; }
     } else if (payload.selector) {
       let matches: HTMLElement[] = [];
       try {
         matches = Array.from(document.querySelectorAll(payload.selector)) as HTMLElement[];
       } catch (e: any) {
         error = `Invalid selector "${payload.selector}": ${e?.message || e}`;
+        errorCode = 'selector_not_found';
       }
       if (!error) {
         if (matches.length === 0) {
           error = `No element matched selector "${payload.selector}"`;
+          errorCode = 'selector_not_found';
         } else if (matches.length > 1) {
           // Ambiguous — return up to 8 unique candidate paths so the agent
           // can re-query with a specific one.
           error = `Selector "${payload.selector}" matched ${matches.length} elements. Pass a more specific path — pick one of the candidates below.`;
+          errorCode = 'selector_ambiguous';
           candidates = matches.slice(0, 8).map(el => ({
             path: generateSelector(el),
             label: shortLabel(el),
@@ -2132,17 +2148,18 @@ async function handleScreenshotRequest(
           const id = el.getAttribute('data-dm-id') || `ad-hoc-${Date.now()}`;
           if (!el.getAttribute('data-dm-id')) el.setAttribute('data-dm-id', id);
           dataUrl = await captureElementScreenshot(id);
-          if (!dataUrl) error = 'Failed to crop element';
+          if (!dataUrl) { error = 'Failed to crop element'; errorCode = 'screenshot_capture_failed'; }
         }
       }
     } else {
       dataUrl = await captureViewportScreenshotClean();
-      if (!dataUrl) error = 'Failed to capture viewport';
+      if (!dataUrl) { error = 'Failed to capture viewport'; errorCode = 'screenshot_capture_failed'; }
     }
   } catch (e: any) {
     error = e?.message || 'Capture failed';
+    errorCode = 'screenshot_capture_failed';
   }
-  const responsePayload: any = dataUrl ? { dataUrl } : { error: error || 'Capture failed' };
+  const responsePayload: any = dataUrl ? { dataUrl } : { error: error || 'Capture failed', errorCode: errorCode || 'screenshot_capture_failed' };
   if (candidates) responsePayload.candidates = candidates;
   transportSend({ type: 'SCREENSHOT_RESULT', responseTo: requestId, payload: responsePayload });
 }

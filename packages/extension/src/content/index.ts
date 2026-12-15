@@ -753,7 +753,7 @@ setInterval(checkRouteNavigation, 100);
 // answer queries straight from the live page.
 function dispatchCloudMessage(msg: any) {
   if (!canEditRoute() && !/^(CLOUD_)?(GET_|EXPORT_|CLEAR_)/.test(msg?.type || '')) {
-    if (msg?.requestId) sendRelayResponse(msg.requestId, { ok: false, error: 'Reload the destination route before editing' });
+    if (msg?.requestId) sendRelayResponse(msg.requestId, { ok: false, errorCode: 'route_reload_required', error: 'Reload the destination route before editing' });
     return;
   }
   // Status round-trip. Arrives with a requestId from the cloud relay
@@ -763,7 +763,7 @@ function dispatchCloudMessage(msg: any) {
     (async () => {
       const status = msg.payload?.status;
       if (status !== 'todo' && status !== 'in_progress' && status !== 'resolved') {
-        if (msg.requestId) sendRelayResponse(msg.requestId, { error: 'invalid status' });
+        if (msg.requestId) sendRelayResponse(msg.requestId, { errorCode: 'invalid_status', error: 'invalid status' });
         return;
       }
       const ids: string[] | undefined = Array.isArray(msg.payload?.ids) ? msg.payload.ids : undefined;
@@ -932,7 +932,7 @@ setUnhandledMessageHandler(msg => {
     }
     const requestedUrl = msg.payload?.routeKey || msg.payload?.pageUrl;
     if (epoch !== navigationEpoch || url !== routeIdentity(location.href).url || (requestedUrl && routeIdentity(requestedUrl).url !== url)) {
-      if (msg.requestId) sendRelayResponse(msg.requestId, { error: 'Navigate to the requested route first' });
+      if (msg.requestId) sendRelayResponse(msg.requestId, { errorCode: 'route_not_ready', error: 'Navigate to the requested route first' });
       return;
     }
     dispatchCloudMessage(msg);
@@ -1391,8 +1391,8 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
   // re-injection guard at the top). Exactly one instance answers each
   // message, so the panel's round-trips can't be corrupted by duplicates.
   if (!dmIsActiveInstance()) return;
-  if (!canEditRoute() && !/^(GET_|EXPORT_)/.test(msg.type) && !['PING', 'CLEAR_SITE_CHANGES', 'CLEAR_ROUTE_CHANGES', 'CLEAR_CHANGES', 'SEND_TO_AGENT', 'STOP_FEEDBACK_SESSION', 'DEACTIVATE_DESIGN_MODE', 'SET_INSPECT', 'TOGGLE_INSPECT', 'DESELECT', 'HOVER_ELEMENT', 'UNHOVER_ELEMENT', 'RECONFIGURE_TRANSPORT', 'CLOUD_RELAY_DISPATCH', 'CLOUD_STREAM_STATUS'].includes(msg.type)) {
-    sendResponse({ ok: false, error: 'Route rendering is not confirmed. Wait for the page or reload it before editing.' });
+  if (!canEditRoute() && !/^(GET_|EXPORT_)/.test(msg.type) && !['PING', 'INSPECT_PAGE', 'REFRESH_PAGE_CONTEXT', 'CLEAR_SITE_CHANGES', 'CLEAR_ROUTE_CHANGES', 'CLEAR_CHANGES', 'SEND_TO_AGENT', 'STOP_FEEDBACK_SESSION', 'DEACTIVATE_DESIGN_MODE', 'SET_INSPECT', 'TOGGLE_INSPECT', 'DESELECT', 'HOVER_ELEMENT', 'UNHOVER_ELEMENT', 'RECONFIGURE_TRANSPORT', 'CLOUD_RELAY_DISPATCH', 'CLOUD_STREAM_STATUS'].includes(msg.type)) {
+    sendResponse({ ok: false, errorCode: 'route_not_ready', error: 'Route rendering is not confirmed. Wait for the page or reload it before editing.' });
     return;
   }
   switch (msg.type) {
@@ -1618,13 +1618,19 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
       break;
     }
 
-    // Undo (supports style, dom, text, visibility)
+    // Undo (supports style, dom, text, visibility).
+    // Stale delete-group/move entries whose target nodes vanished after an SPA
+    // re-render are discarded so Undo cannot get stuck in an infinite retry loop.
     case 'UNDO': {
       restoreOriginalPreview();
-      if (undoStack.length > 0) {
-        const entry = undoStack[undoStack.length - 1];
-        if ((entry.kind === 'delete-group' || entry.kind === 'move') && !entry.undo()) { sendResponse({ ok: false, error: 'Page or tracked changes changed; cannot safely undo DOM change.' }); return false; }
-        undoStack.pop();
+      let skippedStale = 0;
+      let applied = false;
+      while (undoStack.length > 0) {
+        const entry = undoStack.pop()!;
+        if ((entry.kind === 'delete-group' || entry.kind === 'move') && !entry.undo()) {
+          skippedStale++;
+          continue;
+        }
         if (entry.kind === 'gesture') {
           for (const item of [...entry.entries].reverse()) {
             applyStyleChange(item.elementId, item.property, item.oldValue);
@@ -1659,6 +1665,19 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
           applyTokenUndoValue(entry.cssVar, entry.scopeSelector, entry.oldValue, entry.original);
         }
         redoStack.push(entry);
+        applied = true;
+        break;
+      }
+      if (!applied && skippedStale > 0) {
+        sendResponse({
+          ok: false,
+          errorCode: 'undo_unsafe',
+          error: 'Page or tracked changes changed; cannot safely undo DOM change.',
+          skippedStale,
+          undoCount: undoStack.length,
+          redoCount: redoStack.length,
+        });
+        return false;
       }
       const sid = getSelectedElementId();
       const el = sid ? getElementById(sid) : null;
@@ -1667,6 +1686,7 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
         info: el ? { ...buildElementInfo(el), element: undefined } : null,
         undoCount: undoStack.length,
         redoCount: redoStack.length,
+        ...(skippedStale > 0 ? { skippedStale } : {}),
       })).catch(error => sendResponse({ ok: false, error: String(error) }));
       return true;
       break;
@@ -1675,10 +1695,14 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
     // Redo (supports style, dom, text, visibility)
     case 'REDO': {
       restoreOriginalPreview();
-      if (redoStack.length > 0) {
-        const entry = redoStack[redoStack.length - 1];
-        if ((entry.kind === 'delete-group' || entry.kind === 'move') && !entry.redo()) { sendResponse({ ok: false, error: 'Page or tracked changes changed; cannot safely redo DOM change.' }); return false; }
-        redoStack.pop();
+      let skippedStale = 0;
+      let applied = false;
+      while (redoStack.length > 0) {
+        const entry = redoStack.pop()!;
+        if ((entry.kind === 'delete-group' || entry.kind === 'move') && !entry.redo()) {
+          skippedStale++;
+          continue;
+        }
         if (entry.kind === 'gesture') {
           for (const item of entry.entries) {
             applyStyleChange(item.elementId, item.property, item.newValue, undefined, entry.meta);
@@ -1712,6 +1736,19 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
           applyTokenUndoValue(entry.cssVar, entry.scopeSelector, entry.newValue, entry.original);
         }
         undoStack.push(entry);
+        applied = true;
+        break;
+      }
+      if (!applied && skippedStale > 0) {
+        sendResponse({
+          ok: false,
+          errorCode: 'undo_unsafe',
+          error: 'Page or tracked changes changed; cannot safely redo DOM change.',
+          skippedStale,
+          undoCount: undoStack.length,
+          redoCount: redoStack.length,
+        });
+        return false;
       }
       const sid = getSelectedElementId();
       const el = sid ? getElementById(sid) : null;
@@ -1720,6 +1757,7 @@ function handleContentMessage(msg: any, _: any, sendResponse: (payload: any) => 
         info: el ? { ...buildElementInfo(el), element: undefined } : null,
         undoCount: undoStack.length,
         redoCount: redoStack.length,
+        ...(skippedStale > 0 ? { skippedStale } : {}),
       })).catch(error => sendResponse({ ok: false, error: String(error) }));
       return true;
       break;

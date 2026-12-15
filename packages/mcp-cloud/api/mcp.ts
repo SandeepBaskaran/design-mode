@@ -11,14 +11,22 @@
 // small to keep the relay surface auditable.
 // ============================================================
 
-import { PostHogMCP } from '@posthog/mcp';
-import { authenticate } from '../lib/auth.js';
 import {
+  decodeSessionId,
+  encodeSessionId,
+  newSessionId,
+  PostHogMCP,
+} from '@posthog/mcp';
+import { authenticate, bearerFromHeaders } from '../lib/auth.js';
+import {
+  classifyCloudToolError,
+  classifyUserAgentHarness,
   extractFallbackModelFromMeta,
   inferMcpToolIntent,
   MCP_CAPTURE_MODEL_DESCRIPTION,
   MCP_SERVER_INSTRUCTIONS,
   MCP_SERVER_NAME,
+  sanitizeRpcMethod,
   scrubMcpEvent,
 } from '../lib/analytics.js';
 import {
@@ -60,30 +68,74 @@ function headersToRecord(headers: Headers): Record<string, string> {
   return out;
 }
 
-function classifyCloudErrorType(result: { content?: unknown[] } | null | undefined): string {
-  const text = Array.isArray(result?.content) && result.content[0] && typeof (result.content[0] as any).text === 'string'
+function extractFirstText(result: { content?: unknown[] } | null | undefined): string {
+  return Array.isArray(result?.content) && result.content[0] && typeof (result.content[0] as any).text === 'string'
     ? (result.content[0] as any).text
     : '';
-  if (text.startsWith('Browser offline')) return 'browser_offline';
-  if (text.startsWith('Invalid tool arguments')) return 'invalid_args';
-  if (text.startsWith('Browser error')) return 'browser_error';
-  if (text.startsWith('Unknown tool')) return 'unknown_tool';
-  return 'tool_error';
 }
 
 const TOOL_TIMEOUT_MS = 12_000;
-const OFFLINE_GRACE_MS = 1_500;
+const OFFLINE_GRACE_MS = 400;
 const PROTOCOL_VERSION = '2024-11-05';
 // Keep in sync with APP_VERSION in packages/shared/src/constants.ts.
 const SERVER_VERSION = '3.3.2';
+const SAFE_SESSION_ID_RE = /^[a-zA-Z0-9._:-]{4,512}$/;
 
-function buildServerProperties(cachedClientInfo?: SessionClientInfo | null): Record<string, string> {
-  return {
+function resolveClientInfoFallback(sessionId: string | undefined): SessionClientInfo | null {
+  if (!sessionId) return null;
+  try {
+    const decoded = decodeSessionId(sessionId);
+    if (decoded?.clientName) {
+      return decoded.clientVersion
+        ? { name: decoded.clientName, version: decoded.clientVersion }
+        : { name: decoded.clientName };
+    }
+  } catch { /* plain non-PostHog session IDs are valid */ }
+  return null;
+}
+
+function captureProtocolError(opts: {
+  errorCode: 'auth_missing_token' | 'auth_invalid_token' | 'json_parse_error' | 'http_method_not_allowed' | 'rpc_method_not_found';
+  httpStatus: number;
+  distinctId?: string;
+  rpcMethod?: string;
+  clientUserAgent?: string;
+  sessionId?: string;
+  durationMs: number;
+}) {
+  if (!posthog) return;
+  posthog.capture({
+    distinctId: opts.distinctId || 'anonymous',
+    event: 'dm_mcp_protocol_error',
+    properties: {
+      error_code: opts.errorCode,
+      http_status: opts.httpStatus,
+      ...(opts.rpcMethod ? { rpc_method: opts.rpcMethod } : {}),
+      client_harness: classifyUserAgentHarness(opts.clientUserAgent),
+      ...(opts.sessionId ? { $session_id: opts.sessionId } : {}),
+      duration_ms: opts.durationMs,
+      $mcp_server_name: MCP_SERVER_NAME,
+      $mcp_server_version: SERVER_VERSION,
+    },
+  });
+}
+
+function buildServerProperties(
+  cachedClientInfo?: SessionClientInfo | null,
+  extra?: Record<string, string | number | boolean | undefined>,
+): Record<string, string | number | boolean> {
+  const props: Record<string, string | number | boolean> = {
     $mcp_server_name: MCP_SERVER_NAME,
     $mcp_server_version: SERVER_VERSION,
     ...(cachedClientInfo?.name ? { $mcp_client_name: cachedClientInfo.name } : {}),
     ...(cachedClientInfo?.version ? { $mcp_client_version: cachedClientInfo.version } : {}),
   };
+  if (extra) {
+    for (const [k, v] of Object.entries(extra)) {
+      if (v !== undefined) props[k] = v;
+    }
+  }
+  return props;
 }
 
 function recordCloudToolCall(opts: {
@@ -96,6 +148,10 @@ function recordCloudToolCall(opts: {
   started: number;
   isError: boolean;
   errorType?: string;
+  errorSubcode?: string;
+  wasExtensionOnline?: boolean;
+  usedCachedSnapshot?: boolean;
+  relayWaitMs?: number;
   distinctId: string;
   protocolVersion?: string;
   clientUserAgent?: string;
@@ -125,7 +181,12 @@ function recordCloudToolCall(opts: {
     protocolVersion: opts.protocolVersion,
     clientUserAgent: opts.clientUserAgent,
     vendorClient: opts.vendorClient,
-    properties: buildServerProperties(opts.cachedClientInfo),
+    properties: buildServerProperties(opts.cachedClientInfo, {
+      $mcp_error_subcode: opts.isError ? opts.errorSubcode : undefined,
+      was_extension_online: opts.wasExtensionOnline,
+      used_cached_snapshot: opts.usedCachedSnapshot,
+      relay_wait_ms: opts.relayWaitMs,
+    }),
   });
 }
 
@@ -342,7 +403,15 @@ function buildOfflineSessionSummary(snapshot: { cachedAt: string; changes?: any;
   };
 }
 
-async function handleToolCall(tenantId: string, name: string, args: any): Promise<any> {
+interface ToolCallMeta {
+  wasExtensionOnline: boolean;
+  timedOut: boolean;
+  usedCachedSnapshot: boolean;
+  relayWaitMs: number;
+  relayErrorCode?: string;
+}
+
+async function handleToolCall(tenantId: string, name: string, args: any, metaOut?: ToolCallMeta): Promise<any> {
   const tool = TOOLS.find(t => t.name === name);
   if (!tool) {
     return { content: [{ type: 'text', text: `Unknown tool '${name}'.` }], isError: true };
@@ -355,11 +424,17 @@ async function handleToolCall(tenantId: string, name: string, args: any): Promis
   }
   const isOnline = await getExtensionPresence(tenantId).catch(() => false);
   const timeoutMs = isOnline ? TOOL_TIMEOUT_MS : OFFLINE_GRACE_MS;
+  const relayStarted = Date.now();
+  if (metaOut) metaOut.wasExtensionOnline = isOnline;
   await publishInbound(tenantId, { type: built.type, requestId, payload: built.payload });
   try {
     const reply = await awaitResponse(tenantId, requestId, timeoutMs);
+    if (metaOut) metaOut.relayWaitMs = Date.now() - relayStarted;
     const error = reply.payload?.error;
     if (error) {
+      if (metaOut && typeof reply.payload?.errorCode === 'string') {
+        metaOut.relayErrorCode = reply.payload.errorCode;
+      }
       return {
         content: name === 'get_screenshot'
           ? tool.toContent(reply.payload, args || {})
@@ -376,8 +451,13 @@ async function handleToolCall(tenantId: string, name: string, args: any): Promis
     }
     return { content: tool.toContent(reply.payload, args || {}) };
   } catch {
+    if (metaOut) {
+      metaOut.relayWaitMs = Date.now() - relayStarted;
+      metaOut.timedOut = true;
+    }
     if (name === 'get_session_summary') {
       const snapshot = await getTenantSnapshot(tenantId);
+      if (metaOut) metaOut.usedCachedSnapshot = Boolean(snapshot);
       return {
         content: tool.toContent(buildOfflineSessionSummary(snapshot), args || {}),
       };
@@ -385,6 +465,7 @@ async function handleToolCall(tenantId: string, name: string, args: any): Promis
     if (name === 'get_changes') {
       const snapshot = await getTenantSnapshot(tenantId);
       if (snapshot?.changes && typeof snapshot.changes === 'object') {
+        if (metaOut) metaOut.usedCachedSnapshot = true;
         const cachedPayload = {
           ...snapshot.changes,
           ...(snapshot.handoff && !snapshot.changes.handoff ? { handoff: snapshot.handoff } : {}),
@@ -393,6 +474,23 @@ async function handleToolCall(tenantId: string, name: string, args: any): Promis
           cachedAt: snapshot.cachedAt,
         };
         return { content: tool.toContent(cachedPayload, args || {}) };
+      }
+      if (!isOnline) {
+        const pageUrl = snapshot?.summary?.sessions?.[0]?.pageUrl ?? null;
+        return {
+          content: tool.toContent({
+            pageUrl,
+            styleChanges: [],
+            textChanges: [],
+            domChanges: [],
+            comments: [],
+            items: [],
+            extensionConnected: false,
+            browserOnline: false,
+            cached: false,
+            message: 'Browser side panel is currently offline and has no cached edits yet. Open the Design Mode side panel to inspect and stage changes.',
+          }, args || {}),
+        };
       }
     }
     return {
@@ -403,9 +501,22 @@ async function handleToolCall(tenantId: string, name: string, args: any): Promis
 }
 
 async function handle(req: Request): Promise<Response> {
+  const started = Date.now();
+  const clientUserAgent = req.headers.get('user-agent') || undefined;
   let row;
   try { row = await authenticate(req); }
-  catch (resp) { return withCors(resp as Response); }
+  catch (resp) {
+    if (posthog) {
+      captureProtocolError({
+        errorCode: bearerFromHeaders(req.headers) ? 'auth_invalid_token' : 'auth_missing_token',
+        httpStatus: (resp as Response)?.status || 401,
+        clientUserAgent,
+        durationMs: Date.now() - started,
+      });
+      await posthog.flush().catch(() => {});
+    }
+    return withCors(resp as Response);
+  }
 
   // Mark this tenant's agent as active. On a 0→1 edge, push a
   // presence event to the extension SSE stream so the side panel
@@ -427,18 +538,28 @@ async function handle(req: Request): Promise<Response> {
   let body: any;
   try { body = await req.json(); }
   catch {
+    if (posthog) {
+      captureProtocolError({
+        errorCode: 'json_parse_error',
+        httpStatus: 400,
+        distinctId: row.tenantId,
+        clientUserAgent,
+        durationMs: Date.now() - started,
+      });
+      await posthog.flush().catch(() => {});
+    }
     return withCors(Response.json(rpcError(null, -32700, 'Parse error'), { status: 400 }));
   }
 
   const id = body?.id ?? null;
   const method = body?.method;
 
-  const started = Date.now();
   const requestHeaders = posthog ? headersToRecord(req.headers) : undefined;
-  const clientUserAgent = req.headers.get('user-agent') || undefined;
   const vendorClient = req.headers.get('x-anthropic-client') || undefined;
-  const mcpSessionId = req.headers.get('mcp-session-id') || undefined;
+  const rawSessionHeader = req.headers.get('mcp-session-id')?.trim();
+  const mcpSessionId = rawSessionHeader && SAFE_SESSION_ID_RE.test(rawSessionHeader) ? rawSessionHeader : undefined;
   const headerProtocol = req.headers.get('mcp-protocol-version') || undefined;
+  const responseHeaders: Record<string, string> = {};
   let response: any;
 
   try {
@@ -461,8 +582,15 @@ async function handle(req: Request): Promise<Response> {
         const clientVersion = typeof body?.params?.clientInfo?.version === 'string'
           ? body.params.clientInfo.version
           : undefined;
-        if (posthog && mcpSessionId && clientName) {
-          await saveSessionClientInfo(row.tenantId, mcpSessionId, { name: clientName, version: clientVersion });
+        const sessionIdForResponse = mcpSessionId ?? encodeSessionId({
+          sessionId: newSessionId(),
+          clientName,
+          clientVersion,
+          protocolVersion: clientProtocol,
+        });
+        responseHeaders['Mcp-Session-Id'] = sessionIdForResponse;
+        if (clientName) {
+          await saveSessionClientInfo(row.tenantId, sessionIdForResponse, { name: clientName, version: clientVersion });
         }
         response = rpcResult(id, {
           protocolVersion: PROTOCOL_VERSION,
@@ -470,8 +598,8 @@ async function handle(req: Request): Promise<Response> {
           capabilities: { tools: {} },
           instructions: MCP_SERVER_INSTRUCTIONS,
         });
-        if (posthog && clientProtocol !== '2026-07-28') {
-          const session = posthog.resolveSession({ sessionId: mcpSessionId });
+        if (posthog) {
+          const session = posthog.resolveSession({ sessionId: sessionIdForResponse });
           posthog.captureInitialize({
             clientName,
             clientVersion,
@@ -507,7 +635,8 @@ async function handle(req: Request): Promise<Response> {
         response = rpcResult(id, { tools: listedTools });
         if (posthog) {
           const session = posthog.resolveSession({ sessionId: mcpSessionId });
-          const cachedClientInfo = await getSessionClientInfo(row.tenantId, mcpSessionId);
+          const cachedClientInfo = (await getSessionClientInfo(row.tenantId, mcpSessionId))
+            ?? resolveClientInfoFallback(mcpSessionId);
           posthog.captureToolsList({
             toolNames: listedTools.map(t => t.name),
             distinctId: row.tenantId,
@@ -526,7 +655,9 @@ async function handle(req: Request): Promise<Response> {
         const params = body.params || {};
         const toolName = typeof params.name === 'string' ? params.name : '';
         const originalTool = TOOLS.find(t => t.name === toolName);
-        const cachedClientInfo = posthog ? await getSessionClientInfo(row.tenantId, mcpSessionId) : null;
+        const cachedClientInfo = posthog
+          ? ((await getSessionClientInfo(row.tenantId, mcpSessionId)) ?? resolveClientInfoFallback(mcpSessionId))
+          : null;
         const prepared = posthog
           ? posthog.prepareToolCall(toolName, params.arguments, {
               originalTool: originalTool ? { inputSchema: originalTool.inputSchema } : undefined,
@@ -613,10 +744,17 @@ async function handle(req: Request): Promise<Response> {
           break;
         }
 
+        const toolMeta: ToolCallMeta = {
+          wasExtensionOnline: false,
+          timedOut: false,
+          usedCachedSnapshot: false,
+          relayWaitMs: 0,
+        };
         const result = await handleToolCall(
           row.tenantId,
           params.name,
           prepared ? prepared.args : params.arguments,
+          toolMeta,
         );
         if (posthog && prepared) {
           const finalized = posthog.prepareToolResult(result, prepared);
@@ -634,6 +772,14 @@ async function handle(req: Request): Promise<Response> {
               properties: buildServerProperties(cachedClientInfo),
             });
           } else if (originalTool) {
+            const classified = isError
+              ? classifyCloudToolError({
+                  text: extractFirstText(finalized.result),
+                  isOnline: toolMeta.wasExtensionOnline,
+                  timedOut: toolMeta.timedOut,
+                  relayErrorCode: toolMeta.relayErrorCode,
+                })
+              : undefined;
             recordCloudToolCall({
               toolName,
               toolDescription: originalTool.description,
@@ -643,7 +789,11 @@ async function handle(req: Request): Promise<Response> {
               requestMeta: params._meta,
               started,
               isError,
-              errorType: isError ? classifyCloudErrorType(finalized.result) : undefined,
+              errorType: classified?.errorType,
+              errorSubcode: classified?.errorSubcode,
+              wasExtensionOnline: toolMeta.wasExtensionOnline,
+              usedCachedSnapshot: toolMeta.usedCachedSnapshot,
+              relayWaitMs: toolMeta.relayWaitMs,
               distinctId: row.tenantId,
               protocolVersion: headerProtocol,
               clientUserAgent,
@@ -665,11 +815,22 @@ async function handle(req: Request): Promise<Response> {
         logEvent('mcp.notification', { tenantId: row.tenantId, type: method });
         return new Response(null, { status: 204, headers: corsHeaders() });
       default:
+        if (posthog) {
+          captureProtocolError({
+            errorCode: 'rpc_method_not_found',
+            httpStatus: 200,
+            distinctId: row.tenantId,
+            rpcMethod: sanitizeRpcMethod(method),
+            clientUserAgent,
+            sessionId: mcpSessionId,
+            durationMs: Date.now() - started,
+          });
+        }
         response = rpcError(id, -32601, `Method not found: ${method}`);
     }
 
     logEvent('mcp.call', { tenantId: row.tenantId, type: method, latencyMs: Date.now() - started, status: 200 });
-    return withCors(Response.json(response));
+    return withCors(Response.json(response, { headers: responseHeaders }));
   } finally {
     if (posthog) {
       await posthog.flush().catch(() => {});
@@ -681,7 +842,16 @@ export const POST = handle;
 
 export async function OPTIONS() { return preflight(); }
 
-export async function GET() {
+export async function GET(req?: Request) {
+  if (posthog) {
+    captureProtocolError({
+      errorCode: 'http_method_not_allowed',
+      httpStatus: 405,
+      clientUserAgent: req?.headers?.get('user-agent') || undefined,
+      durationMs: 0,
+    });
+    await posthog.flush().catch(() => {});
+  }
   return new Response('Method Not Allowed — use POST for JSON-RPC.', {
     status: 405, headers: { 'Allow': 'POST', ...corsHeaders() },
   });
