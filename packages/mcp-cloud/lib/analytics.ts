@@ -100,6 +100,19 @@ export function classifyUserAgentHarness(ua: string | undefined): string {
   return 'other';
 }
 
+const SENSITIVE_INTENT_URL_RE = /\b(?:https?|file):\/\/\S+/gi;
+const SENSITIVE_INTENT_BEARER_RE = /\bBearer\s+\S+/gi;
+const SENSITIVE_INTENT_TOKEN_RE = /\b(?:dm|phc)_[A-Za-z0-9_-]{6,}\b/g;
+
+export function redactMissingCapabilityIntent(text: string): string {
+  return text
+    .replace(SENSITIVE_INTENT_BEARER_RE, 'Bearer [redacted]')
+    .replace(SENSITIVE_INTENT_URL_RE, '[url]')
+    .replace(SENSITIVE_INTENT_TOKEN_RE, '[token]')
+    .trim()
+    .slice(0, 500);
+}
+
 export function scrubMcpEvent<T extends { event?: string; properties?: Record<string, unknown> }>(
   event: T,
 ): T | null {
@@ -108,6 +121,9 @@ export function scrubMcpEvent<T extends { event?: string; properties?: Record<st
     delete event.properties.$mcp_parameters;
     delete event.properties.$mcp_response;
     delete event.properties.$mcp_error_message;
+    if (event.event === '$mcp_missing_capability' && typeof event.properties.$mcp_intent === 'string') {
+      event.properties.$mcp_intent = redactMissingCapabilityIntent(event.properties.$mcp_intent);
+    }
   }
   return event;
 }

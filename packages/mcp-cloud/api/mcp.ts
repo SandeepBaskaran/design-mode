@@ -14,6 +14,7 @@
 import {
   decodeSessionId,
   encodeSessionId,
+  getMoreToolsResult,
   newSessionId,
   PostHogMCP,
 } from '@posthog/mcp';
@@ -630,7 +631,7 @@ async function handle(req: Request): Promise<Response> {
           inputSchema: t.inputSchema as Record<string, unknown>,
         }));
         const listedTools = posthog
-          ? posthog.prepareToolList(baseTools, { headers: requestHeaders })
+          ? posthog.prepareToolList(baseTools, { headers: requestHeaders, reportMissing: true })
           : baseTools;
         response = rpcResult(id, { tools: listedTools });
         if (posthog) {
@@ -702,6 +703,27 @@ async function handle(req: Request): Promise<Response> {
           } else {
             response = rpcResult(id, burstErr);
           }
+          break;
+        }
+        // Virtual missing-capability report (`get_more_tools`): never charged
+        // against daily tool quota and never relayed to the browser extension.
+        if (posthog && prepared?.isMissingCapability) {
+          const missingResult = posthog.prepareToolResult(getMoreToolsResult(), prepared);
+          const metaModel = prepared.llmModel ? undefined : extractFallbackModelFromMeta(params._meta);
+          posthog.captureMissingCapability({
+            context: prepared.intent,
+            llmModel: prepared.llmModel ?? metaModel,
+            llmModelSource: prepared.llmModel ? prepared.llmModelSource : (metaModel ? 'client_metadata' : undefined),
+            distinctId: row.tenantId,
+            sessionId: missingResult.sessionId,
+            sessionSource: missingResult.sessionSource,
+            conversationId: missingResult.conversationId,
+            protocolVersion: headerProtocol,
+            clientUserAgent,
+            vendorClient,
+            properties: buildServerProperties(cachedClientInfo),
+          });
+          response = rpcResult(id, missingResult.result);
           break;
         }
         // Quota gate runs BEFORE the relay so a capped tenant doesn't even
