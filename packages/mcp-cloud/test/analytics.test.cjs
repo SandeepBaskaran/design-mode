@@ -98,6 +98,7 @@ test('mcp-cloud emits zero PostHog requests when POSTHOG_PROJECT_TOKEN is unset'
     assert.equal(res.status, 200);
     const json = await res.json();
     assert.ok(Array.isArray(json.result.tools));
+    assert.equal(json.result.tools.some(t => t.name === 'get_more_tools'), false);
     assert.equal(fetches.length, 0);
   } finally {
     globalThis.fetch = prevFetch;
@@ -496,6 +497,87 @@ test('initialize mints Mcp-Session-Id to stitch initialize/tools_list/tools_call
       analytics.classifyCloudToolError({ text: 'Browser error: foo', relayErrorCode: 'undo_unsafe' }),
       { errorType: 'browser_error', errorSubcode: 'undo_unsafe' },
     );
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.POSTHOG_PROJECT_TOKEN;
+    else process.env.POSTHOG_PROJECT_TOKEN = prevToken;
+  }
+});
+
+test('mcp-cloud exposes get_more_tools and captures scrubbed $mcp_missing_capability without consuming quota or relaying', async () => {
+  const prevToken = process.env.POSTHOG_PROJECT_TOKEN;
+  const prevFetch = globalThis.fetch;
+  process.env.POSTHOG_PROJECT_TOKEN = 'phc_test_missing_cap_123';
+  const capturedBatches = [];
+  globalThis.fetch = async (url, init) => {
+    if (isPosthogUrl(url)) {
+      const body = decodeBody(init?.body);
+      capturedBatches.push(body);
+      const results = {};
+      for (const item of body.batch || []) if (item?.uuid) results[item.uuid] = { result: 'ok' };
+      return new Response(JSON.stringify({ results }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error(`Unexpected fetch to ${url}`);
+  };
+  try {
+    const f = loadMcpCloud();
+    const auth = f.load('lib/auth.ts');
+    await auth.storeToken('dm_missing_tok', 't_missing');
+    const mcp = f.load('api/mcp.ts');
+
+    const initRes = await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer dm_missing_tok', 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-11-25', clientInfo: { name: 'claude-code', version: '2.0.0' } },
+      }),
+    }));
+    const sessionId = initRes.headers.get('mcp-session-id');
+    assert.ok(sessionId);
+
+    const listRes = await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer dm_missing_tok', 'content-type': 'application/json', 'mcp-session-id': sessionId },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    }));
+    const listedNames = (await listRes.json()).result.tools.map(t => t.name);
+    assert.ok(listedNames.includes('get_more_tools'));
+
+    const callRes = await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer dm_missing_tok', 'content-type': 'application/json', 'mcp-session-id': sessionId },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'get_more_tools',
+          arguments: {
+            context: 'Need tool to edit text on https://secret.example/app with Bearer dm_secret_abc123',
+            llm_model: 'claude-sonnet-4-6',
+          },
+        },
+      }),
+    }));
+    const callJson = await callRes.json();
+    assert.equal(callJson.result.isError, undefined);
+    assert.match(callJson.result.content[0].text, /full tool list/i);
+    assert.equal(f.inbound.some(m => m.message?.requestId), false);
+
+    const events = capturedBatches.flatMap(b => Array.isArray(b.batch) ? b.batch : [b]);
+    const missingEv = events.find(e => e.event === '$mcp_missing_capability');
+    assert.ok(missingEv, 'expected $mcp_missing_capability event');
+    assert.equal(missingEv.distinct_id, 't_missing');
+    assert.equal(missingEv.properties.$mcp_client_name, 'claude-code');
+    assert.equal(missingEv.properties.$mcp_llm_model, 'claude-sonnet-4-6');
+    assert.equal(missingEv.properties.$mcp_intent.includes('secret.example'), false);
+    assert.equal(missingEv.properties.$mcp_intent.includes('dm_secret_abc123'), false);
+    assert.match(missingEv.properties.$mcp_intent, /Need tool to edit text on \[url\] with Bearer \[redacted\]/);
+    assert.equal(events.some(e => e.event === '$mcp_tool_call'), false);
+    assert.equal(events.some(e => e.event === '$mcp_unknown_tool'), false);
   } finally {
     globalThis.fetch = prevFetch;
     if (prevToken === undefined) delete process.env.POSTHOG_PROJECT_TOKEN;
