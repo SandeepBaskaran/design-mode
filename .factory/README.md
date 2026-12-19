@@ -4,8 +4,8 @@ This directory stores the **vendor-neutral specifications and playbooks** for De
 
 ## Architecture
 
-1. **Git Repo (`.factory/` + `.github/workflows/`):**
-   - Authoritative rules, SemVer decision rubrics, review reply tone, and automated release-prep workflow (`.github/workflows/release-prep.yml`).
+   - **Git Repo (`.factory/` + `.github/workflows/`):**
+     - Authoritative rules, SemVer decision rubrics, review reply tone, release-prep workflow (`.github/workflows/release-prep.yml`), and human-gated `agent:fix` dispatch workflow (`.github/workflows/agent-fix.yml`).
 2. **Single Unified Notion Worker (`factory/design-mode-worker/` → `ntn workers deploy --name design-mode`):**
    - Hosted on Notion servers (uses Notion credits) with **1 Worker**, **3 Managed Databases**, **3 Scheduled Syncs**, **5 Custom Agent Tools**, and **1 GitHub Webhook**:
      - **Databases:** `Store Reviews`, `Ops & Telemetry`, `Release Train`

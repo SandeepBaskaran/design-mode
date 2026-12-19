@@ -1,0 +1,67 @@
+name: Agent Fix Dispatch
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Issue number to prepare for fix
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  triage-and-prepare:
+    name: Prepare agent:fix workspace & baseline
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.label.name == 'agent:fix'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Authorize trigger actor
+        id: auth
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+        run: |
+          perm=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq '.permission // "none"' || echo "none")
+          echo "Actor $ACTOR permission=$perm"
+          case "$perm" in
+            admin|maintain|write) ;;
+            *)
+              echo "::error::Actor $ACTOR lacks write/maintain/admin permission ($perm)."
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies and verify baseline
+        run: npm ci && npm --workspace @design-mode/extension run typecheck
+
+      - name: Post agent:fix preparation summary on issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.inputs.issue_number || github.event.issue.number }}
+        run: |
+          issue_title=$(gh issue view "$ISSUE_NUMBER" --repo "$REPO" --json title --jq '.title')
+          branch="fix/issue-${ISSUE_NUMBER}"
+          cat > comment.md <<EOF
+          🤖 **\`agent:fix\` dispatched** for #${ISSUE_NUMBER} (*${issue_title}*)
+
+          - Baseline \`main\` checkout & \`typecheck:extension\` passed.
+          - Suggested branch: \`${branch}\`
+          - Playbook: follow [\`AGENTS.md\`](../blob/main/AGENTS.md) and [\`docs/e2e-testcases.md\`](../blob/main/docs/e2e-testcases.md), then run \`npm run verify\` before marking ready for review.
+          EOF
+          gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body-file comment.md
