@@ -12,6 +12,7 @@ Project-level instructions for contributors and AI coding agents working on Desi
 - `packages/cli` — Standalone agent CLI (`@designmode-app/cli`, executable `designmode-app`).
 - `packages/shared` — Shared types, message schemas, and constants (re-exported via `@shared/...`).
 - `website/` — Next.js 16 / React 19 / Tailwind 4 / shadcn-ui marketing, documentation, and interactive demo site (light mode only).
+- `.factory/` & `factory/design-mode-worker/` — Vendor-neutral Software Factory playbooks plus the unified Notion Worker package (`1d` syncs, agent tools, GitHub webhook intake).
 
 ## Build & verification commands
 
@@ -20,7 +21,7 @@ Project-level instructions for contributors and AI coding agents working on Desi
 - **Browser target flags (`packages/extension/src/platform/target.ts`):** Always branch on `IS_FIREFOX` / `IS_SAFARI` from `platform/target.ts` rather than ad-hoc `navigator.userAgent` checks.
 - **WebExtension API layer:** Import `src/platform/polyfill.ts` first in each entry point and use the promise-based `browser.*` namespace (`platform/panel.ts` adapts `chrome.sidePanel` vs Firefox `sidebarAction`).
 - **Store archives:** `npm run package:extension` writes `packages/extension/design-mode-extension.zip` (Chrome Web Store), `npm run package:extension:firefox` writes `packages/extension/design-mode-addon.zip` (Firefox AMO), and `npm run package:extension:source` writes `packages/extension/design-mode-firefox-source.zip` (AMO reviewer source archive).
-- **Typecheck & canonical verification:** Run `npm run typecheck:extension` to build `@design-mode/shared` declarations and typecheck the extension. Run `npm run verify` (`scripts/prepublish-check.mjs`) before opening a PR or cutting a release — CI runs the exact same 21-check gate.
+- **Typecheck & canonical verification:** Run `npm run typecheck:extension` to build `@design-mode/shared` declarations and typecheck the extension. Run `npm run verify` (`scripts/prepublish-check.mjs`) before opening a PR or cutting a release — CI runs the exact same 21-check gate. When modifying `factory/design-mode-worker/`, also run `npm --prefix factory/design-mode-worker run build && npm --prefix factory/design-mode-worker run typecheck && npm --prefix factory/design-mode-worker test`.
 
 ## Code conventions
 
@@ -56,6 +57,13 @@ Project-level instructions for contributors and AI coding agents working on Desi
   - `FEATURES.md`, `DESIGN-PANEL.md`, `LAYERS.md`, `CHANGES.md`, `REMIX.md`, `PARITY.md` — product and UI reference docs.
   - `SOURCE-BUILD-README.md` — root README packaged into `design-mode-firefox-source.zip` for Mozilla AMO reviewers.
   - `docs/e2e-testcases.md` — manual and browser-automated regression catalogue.
+
+## Software factory & triage workflows
+
+- **Vendor-neutral specs (`.factory/`):** Read [.factory/README.md](.factory/README.md) and [.factory/playbooks.md](.factory/playbooks.md) before changing release automation, store-review logic, or agent triage behavior. Store review integrations across Chrome Web Store and Firefox AMO are strictly **Read + Draft Only** (never commit store-write tokens or add reply-posting endpoints).
+- **Release prep (`.github/workflows/release-prep.yml` & `scripts/release-prep.mjs`):** Evaluates commits since the latest `v*` tag to recommend `patch`, `minor`, or `major` bumps without auto-tagging or auto-merging.
+- **Human-gated issue dispatch (`.github/workflows/agent-fix.yml`):** Applying `agent:fix` (restricted to `admin`/`maintain`/`write` collaborators) verifies baseline extension typecheck and posts a `fix/issue-<number>` implementation starter comment.
+- **Public vs. maintainer compartmentalization:** Keep personal Notion workspace/database IDs, emails, and deployment secrets strictly out of git, commit messages, and PRs. `factory/design-mode-worker/workers.json` and `.env*` are gitignored; maintainer runtime state stays in private Notion / environment configs while public PRs only require standard `npm run verify` CI checks.
 
 ## Release
 
