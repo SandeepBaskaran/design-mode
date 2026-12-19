@@ -1,5 +1,3 @@
-import { createHmac } from "node:crypto";
-
 export type StorePlatform = "Chrome Web Store" | "Firefox AMO";
 export type ReviewSource = "Live API" | "Mock Seed";
 export type ReviewTheme =
@@ -304,73 +302,4 @@ export async function fetchAmoReviews(
     }
     throw new Error("Failed to fetch Firefox AMO reviews");
   }
-}
-
-export function createAmoJwt(
-  issuer: string,
-  secret: string,
-  nowSec = Math.floor(Date.now() / 1000),
-): string {
-  const b64url = (value: object): string =>
-    Buffer.from(JSON.stringify(value)).toString("base64url");
-
-  const header = b64url({ alg: "HS256", typ: "JWT" });
-  const payload = b64url({
-    iss: issuer,
-    jti: `${nowSec}-${Math.random().toString(36).slice(2)}`,
-    iat: nowSec,
-    exp: nowSec + 300,
-  });
-  const signingInput = `${header}.${payload}`;
-  const sig = createHmac("sha256", secret).update(signingInput).digest("base64url");
-  return `${signingInput}.${sig}`;
-}
-
-export async function postAmoReply(
-  ratingId: string,
-  replyBody: string,
-  env: NodeJS.ProcessEnv,
-): Promise<{ ok: boolean; status: number; message: string }> {
-  const issuer = env.AMO_JWT_ISSUER;
-  const secret = env.AMO_JWT_SECRET;
-  if (!issuer || !secret) {
-    return {
-      ok: false,
-      status: 400,
-      message: "Missing AMO_JWT_ISSUER or AMO_JWT_SECRET in worker env.",
-    };
-  }
-  if (ratingId.startsWith("amo-mock")) {
-    return {
-      ok: false,
-      status: 400,
-      message: `Refusing to post mock review ID ${ratingId} to live AMO API.`,
-    };
-  }
-
-  const token = createAmoJwt(issuer, secret);
-  const endpoint = `https://addons.mozilla.org/api/v5/ratings/rating/${encodeURIComponent(ratingId)}/reply/`;
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `JWT ${token}`,
-    },
-    body: JSON.stringify({ body: replyBody }),
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    return {
-      ok: false,
-      status: res.status,
-      message: `AMO reply failed (${res.status}): ${text.slice(0, 200)}`,
-    };
-  }
-
-  return {
-    ok: true,
-    status: res.status,
-    message: `Posted developer reply to AMO review ${ratingId}.`,
-  };
 }
