@@ -76,6 +76,43 @@ describe("Store review mock fallback, classification, and drafting", () => {
     );
     assert.match(reply, /Hi Taylor/);
   });
+
+  it("requests CWS v2 fetchReviews with create_time desc and reads authorInfo.displayName", async (t) => {
+    const originalFetch = globalThis.fetch;
+    let requestedUrl = "";
+    t.after(() => {
+      globalThis.fetch = originalFetch;
+    });
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      requestedUrl = typeof input === "string" ? input : input.toString();
+      return new Response(
+        JSON.stringify({
+          reviews: [
+            {
+              name: "reviews/rev-1",
+              authorInfo: { displayName: "Ada Lovelace" },
+              rating: 5,
+              comment: "Super useful UI inspector",
+              createTime: "2026-10-27T14:00:41Z",
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const reviews = await fetchChromeStoreReviews({
+      CWS_PUBLISHER_ID: "pub-1",
+      CWS_ITEM_ID: "item-1",
+      CWS_ACCESS_TOKEN: "test-access-token",
+    });
+
+    assert.match(requestedUrl, /orderBy=create_time%20desc/);
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0].source, "Live API");
+    assert.equal(reviews[0].reviewerName, "Ada Lovelace");
+    assert.equal(reviews[0].rating, 5);
+  });
 });
 
 describe("GitHub webhook HMAC verification", () => {
