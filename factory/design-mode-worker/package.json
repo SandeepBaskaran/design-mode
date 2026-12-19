@@ -1,0 +1,21 @@
+{
+  "name": "design-mode-notion-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Single unified Notion Worker ('design-mode') for Design Mode Software Factory syncs, tools, and webhooks.",
+  "type": "module",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test src/*.test.ts",
+    "deploy": "node scripts/deploy-and-organize.mjs"
+  },
+  "dependencies": {
+    "@notionhq/workers": "latest"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}

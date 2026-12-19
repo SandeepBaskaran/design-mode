@@ -65,6 +65,7 @@ coverage/
 .env.test.local
 .env.production.local
 .env.*.local
+factory/design-mode-worker/workers.json
 
 # ── Secrets / credentials (defence-in-depth) ─────────────────────────────
 # These are NEVER supposed to live in the repo. If something matching one
