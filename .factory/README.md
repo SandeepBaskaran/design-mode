@@ -9,7 +9,7 @@ This directory stores the **vendor-neutral specifications and playbooks** for De
 2. **Single Unified Notion Worker (`factory/design-mode-worker/` → `ntn workers deploy --name design-mode`):**
    - Hosted on Notion servers (uses Notion credits) with **1 Worker**, **3 Managed Databases**, **3 Scheduled Syncs**, **5 Custom Agent Tools**, and **1 GitHub Webhook**:
      - **Databases:** `Store Reviews`, `Ops & Telemetry`, `Release Train`
-     - **Syncs:** `storeReviewsSync`, `opsTelemetrySync`, `releaseTrainSync`
+     - **Syncs:** `storeReviewsSync` (`1d`), `opsTelemetrySync` (`1d`), `releaseTrainSync` (`1d`)
      - **Tools:** `runFactorySweep`, `analyzeReleaseCandidate`, `getApprovedStoreReplies`, `markReviewReplied`, `dispatchAgentFix`
      - **Webhook:** `githubEventsWebhook`
 3. **Strictly Read + Draft Store Review Workflow (Chrome Web Store + Firefox AMO):**

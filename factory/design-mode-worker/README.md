@@ -8,7 +8,7 @@ Single unified Notion Worker (`Worker` instance) deploying all Software Factory 
    - **Store Reviews** — Chrome Web Store (`fetchReviews` v2 / `Mock Seed` fallback) + Firefox AMO (`ratings/rating` v5) + drafted **Recommended Reply** + `Approved` checkbox.
    - **Ops & Telemetry** — PostHog MCP errors, Missing Capabilities (`get_more_tools`), GitHub CI / `prod-smoke` failures, and open issues.
    - **Release Train** — Current version, **`major | minor | patch`** target examples, and the agent's recommended bump + per-commit rationale.
-2. **Scheduled Syncs:** `storeReviewsSync` (`1h`), `opsTelemetrySync` (`1h`), `releaseTrainSync` (`6h`).
+2. **Scheduled Syncs:** `storeReviewsSync` (`1d` / 24h), `opsTelemetrySync` (`1d` / 24h), `releaseTrainSync` (`1d` / 24h).
 3. **Custom Agent Tools:**
    - `runFactorySweep` — run all factory signals + SemVer recommendation in one call.
    - `analyzeReleaseCandidate` — compute `patch` / `minor` / `major` + optionally dispatch `.github/workflows/release-prep.yml`.
