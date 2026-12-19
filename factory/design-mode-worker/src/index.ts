@@ -271,8 +271,8 @@ worker.sync<"Candidate Key", typeof releaseTrainDb.config.schema>(
 async function findStoreReviewsDataSourceId(
   notion: { search: Function },
 ): Promise<string | null> {
-  if (process.env.NOTION_STORE_REVIEWS_DS_ID) {
-    return process.env.NOTION_STORE_REVIEWS_DS_ID;
+  if (process.env.STORE_REVIEWS_DS_ID) {
+    return process.env.STORE_REVIEWS_DS_ID;
   }
   const searchRes = (await notion.search({
     query: "Store Reviews",
