@@ -12,9 +12,8 @@ Single unified Notion Worker (`Worker` instance) deploying all Software Factory 
 3. **Custom Agent Tools:**
    - `runFactorySweep` — run all factory signals + SemVer recommendation in one call.
    - `analyzeReleaseCandidate` — compute `patch` / `minor` / `major` + optionally dispatch `.github/workflows/release-prep.yml`.
-   - `getApprovedChromeReplies` — fetch approved Chrome Web Store replies (read-only) for manual paste or Aside browser paste.
+   - `getApprovedStoreReplies` — fetch approved Chrome Web Store & Firefox AMO replies (read-only) ready to copy-paste or paste via Aside.
    - `markReviewReplied` — mark a review row `Posted`.
-   - `publishApprovedAmoReplies` — post approved Firefox AMO developer replies via AMO v5 API (`POST /api/v5/ratings/rating/{id}/reply/`).
    - `dispatchAgentFix` — label a GitHub issue `agent:fix` after human approval.
 4. **Webhook:** `githubEventsWebhook` — HMAC-SHA256 verified GitHub Actions / issues webhook.
 
@@ -39,8 +38,7 @@ Then push optional secrets cleanly (never commit `.env`):
 ```bash
 ntn workers env set GITHUB_TOKEN=... GITHUB_WEBHOOK_SECRET=...
 ntn workers env set CWS_PUBLISHER_ID=... CWS_CLIENT_ID=... CWS_CLIENT_SECRET=... CWS_REFRESH_TOKEN=...
-ntn workers env set AMO_JWT_ISSUER=... AMO_JWT_SECRET=...
 ntn workers env set POSTHOG_PROJECT_ID=... POSTHOG_PERSONAL_API_KEY=...
 ```
 
-> **Note on Chrome Web Store replies:** Google's Chrome Web Store API v2 only supports reading reviews (`fetchReviews` / `getRatingSummary`) — there is no Reply API. Leave `CWS_*` unset at first to test with `Mock Seed` data, check `Approved` in Notion, and ask Antigravity + Aside to paste approved replies directly in your signed-in Chrome Web Store tab.
+> **Note on store replies:** This worker is strictly **Read + Draft Only (Copy-Paste Ready)** across both Chrome Web Store and Firefox AMO (Chrome Web Store API v2 offers no Reply API anyway, and reading Firefox AMO reviews requires no token). Copy drafted replies straight from Notion or check `Approved` and ask your local agent + Aside to paste them in your signed-in browser tabs.

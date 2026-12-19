@@ -14,7 +14,6 @@ import { recommendRelease, type BumpType } from "./semver.ts";
 import {
   fetchAmoReviews,
   fetchChromeStoreReviews,
-  postAmoReply,
 } from "./stores.ts";
 
 const worker = new Worker();
@@ -405,40 +404,49 @@ worker.tool("analyzeReleaseCandidate", {
   },
 });
 
-worker.tool("getApprovedChromeReplies", {
-  title: "Get Approved Chrome Web Store Replies Ready to Paste",
+worker.tool("getApprovedStoreReplies", {
+  title: "Get Approved Store Replies Ready to Copy-Paste",
   description:
-    "Lists Chrome Web Store reviews in Notion where Approved is checked or Status is 'Approved (Ready to Post)'. Because Chrome Web Store API v2 has no Reply endpoint, use this list to copy or have your browser assistant paste replies in Dev Console.",
+    "Lists Chrome Web Store and Firefox AMO reviews in Notion where Approved is checked or Status is 'Approved (Ready to Post)'. The Notion Worker is strictly Read + Draft Only so you can copy-paste replies into either store dashboard safely.",
   schema: j.object({
+    platform: j
+      .enum("All", "Chrome Web Store", "Firefox AMO")
+      .describe("Filter by store platform or All."),
     limit: j.integer().describe("Max rows to return (e.g. 20)."),
   }),
   hints: { readOnlyHint: true },
-  execute: async ({ limit }, { notion }) => {
-    const apiLimitationNote =
-      "Chrome Web Store API v2 provides no developer reply write endpoint; paste these approved replies in Dev Console or ask Antigravity + Aside to paste them.";
+  execute: async ({ platform, limit }, { notion }) => {
+    const readOnlyNote =
+      "Store Reviews sync is Read + Draft Only across Chrome Web Store and Firefox AMO. Copy these approved replies into the store UI (or ask your local browser assistant to paste them), then mark Posted.";
     const dsId = await findStoreReviewsDataSourceId(notion);
     if (!dsId) {
       return {
-        apiLimitationNote,
+        readOnlyNote,
         error: "Could not find 'Store Reviews' Notion data source.",
         count: 0,
         items: [],
       };
     }
+
+    const approvalFilter = {
+      or: [
+        { property: "Approved", checkbox: { equals: true } },
+        { property: "Status", select: { equals: "Approved (Ready to Post)" } },
+      ],
+    };
+
     const queryRes = await notion.dataSources.query({
       data_source_id: dsId,
       page_size: Math.min(Math.max(limit, 1), 50),
-      filter: {
-        and: [
-          { property: "Platform", select: { equals: "Chrome Web Store" } },
-          {
-            or: [
-              { property: "Approved", checkbox: { equals: true } },
-              { property: "Status", select: { equals: "Approved (Ready to Post)" } },
-            ],
-          },
-        ],
-      },
+      filter:
+        platform === "All"
+          ? approvalFilter
+          : {
+              and: [
+                { property: "Platform", select: { equals: platform } },
+                approvalFilter,
+              ],
+            },
     });
 
     const items = queryRes.results
@@ -446,6 +454,7 @@ worker.tool("getApprovedChromeReplies", {
       .map((page) => ({
         pageId: page.id,
         reviewId: readPlainTextProp(page.properties["Review ID"]),
+        platform: readPlainTextProp(page.properties["Platform"]),
         reviewer: readPlainTextProp(page.properties["Review"]),
         comment: readPlainTextProp(page.properties["User Comment"]),
         reply: readPlainTextProp(page.properties["Recommended Reply"]),
@@ -455,7 +464,7 @@ worker.tool("getApprovedChromeReplies", {
       .filter((row) => row.status !== "Posted");
 
     return {
-      apiLimitationNote,
+      readOnlyNote,
       error: null,
       count: items.length,
       items,
@@ -466,9 +475,9 @@ worker.tool("getApprovedChromeReplies", {
 worker.tool("markReviewReplied", {
   title: "Mark Store Review Reply as Posted",
   description:
-    "Updates a Store Reviews page Status to Posted after a Chrome Web Store or manual reply has been pasted.",
+    "Updates a Store Reviews page Status to Posted after you copy-paste or paste a reply in Chrome Web Store or Firefox AMO.",
   schema: j.object({
-    pageId: j.string().describe("Notion page ID from getApprovedChromeReplies."),
+    pageId: j.string().describe("Notion page ID from getApprovedStoreReplies."),
   }),
   execute: async ({ pageId }, { notion }) => {
     await notion.pages.update({
@@ -478,88 +487,6 @@ worker.tool("markReviewReplied", {
       },
     });
     return { updated: true, pageId, status: "Posted" };
-  },
-});
-
-worker.tool("publishApprovedAmoReplies", {
-  title: "Publish Approved Firefox AMO Replies",
-  description:
-    "Finds Firefox AMO reviews marked Approved in Notion and posts their Recommended Reply via Mozilla AMO v5 API (requires AMO_JWT_ISSUER and AMO_JWT_SECRET).",
-  schema: j.object({
-    dryRun: j.boolean().describe("If true, preview without posting to Mozilla AMO."),
-  }),
-  execute: async ({ dryRun }, { notion }) => {
-    const dsId = await findStoreReviewsDataSourceId(notion);
-    if (!dsId) {
-      return {
-        error: "Could not find 'Store Reviews' Notion data source.",
-        count: 0,
-        results: [],
-      };
-    }
-    const queryRes = await notion.dataSources.query({
-      data_source_id: dsId,
-      page_size: 25,
-      filter: {
-        and: [
-          { property: "Platform", select: { equals: "Firefox AMO" } },
-          {
-            or: [
-              { property: "Approved", checkbox: { equals: true } },
-              { property: "Status", select: { equals: "Approved (Ready to Post)" } },
-            ],
-          },
-        ],
-      },
-    });
-
-    const results: Array<{ pageId: string; reviewId: string; status: string; detail: string }> =
-      [];
-
-    for (const page of queryRes.results) {
-      if (!("properties" in page)) continue;
-      const status = readPlainTextProp(page.properties["Status"]);
-      if (status === "Posted") continue;
-      const reviewKey = readPlainTextProp(page.properties["Review ID"]);
-      const ratingId = reviewKey.replace(/^amo:/, "");
-      const replyText = readPlainTextProp(page.properties["Recommended Reply"]);
-
-      if (!replyText) {
-        results.push({
-          pageId: page.id,
-          reviewId: reviewKey,
-          status: "skipped",
-          detail: "Empty Recommended Reply.",
-        });
-        continue;
-      }
-
-      if (dryRun) {
-        results.push({
-          pageId: page.id,
-          reviewId: reviewKey,
-          status: "dry-run",
-          detail: `Would POST reply to AMO rating ${ratingId}: ${replyText.slice(0, 80)}`,
-        });
-        continue;
-      }
-
-      const posted = await postAmoReply(ratingId, replyText, process.env);
-      if (posted.ok) {
-        await notion.pages.update({
-          page_id: page.id,
-          properties: { Status: { select: { name: "Posted" } } },
-        });
-      }
-      results.push({
-        pageId: page.id,
-        reviewId: reviewKey,
-        status: posted.ok ? "posted" : "failed",
-        detail: posted.message,
-      });
-    }
-
-    return { error: null, count: results.length, results };
   },
 });
 

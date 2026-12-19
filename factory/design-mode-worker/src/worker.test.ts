@@ -10,7 +10,6 @@ import { verifyGitHubSignature } from "./github.ts";
 import { bumpSemver, classifyCommit, recommendRelease } from "./semver.ts";
 import {
   classifyReviewTheme,
-  createAmoJwt,
   draftRecommendedReply,
   fetchAmoReviews,
   fetchChromeStoreReviews,
@@ -49,7 +48,7 @@ describe("SemVer release prep advisor", () => {
   });
 });
 
-describe("Store review mock fallback, classification, and AMO JWT", () => {
+describe("Store review mock fallback, classification, and drafting", () => {
   it("returns Chrome Web Store mock reviews when CWS_PUBLISHER_ID is unset", async () => {
     const reviews = await fetchChromeStoreReviews({});
     assert.ok(reviews.length >= 2);
@@ -76,11 +75,6 @@ describe("Store review mock fallback, classification, and AMO JWT", () => {
       "MCP handoff",
     );
     assert.match(reply, /Hi Taylor/);
-  });
-
-  it("creates 3-segment HS256 JWT for Firefox AMO API", () => {
-    const token = createAmoJwt("user:123", "secret-key", 1700000000);
-    assert.equal(token.split(".").length, 3);
   });
 });
 

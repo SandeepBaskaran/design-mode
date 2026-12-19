@@ -10,9 +10,8 @@ This directory stores the **vendor-neutral specifications and playbooks** for De
    - Hosted on Notion servers (uses Notion credits) with **1 Worker**, **3 Managed Databases**, **3 Scheduled Syncs**, **5 Custom Agent Tools**, and **1 GitHub Webhook**:
      - **Databases:** `Store Reviews`, `Ops & Telemetry`, `Release Train`
      - **Syncs:** `storeReviewsSync`, `opsTelemetrySync`, `releaseTrainSync`
-     - **Tools:** `runFactorySweep`, `analyzeReleaseCandidate`, `publishApprovedAmoReplies`, `getApprovedChromeReplies`, `dispatchAgentFix`
+     - **Tools:** `runFactorySweep`, `analyzeReleaseCandidate`, `getApprovedStoreReplies`, `markReviewReplied`, `dispatchAgentFix`
      - **Webhook:** `githubEventsWebhook`
-3. **Interactive Reply Paste for Chrome Web Store (CWS API Limitation):**
-   - Chrome Web Store API v2 (`https://chromewebstore.googleapis.com/v2/...`) only exposes **read-only** review endpoints (`fetchReviews` and `getRatingSummary`). Google provides **no official API** to post developer replies.
-   - Firefox Add-ons (AMO v5) **does** support authenticated developer replies (`/api/v5/ratings/rating/`).
-   - Workflow for **Chrome Web Store**: the worker syncs CWS reviews (or Mock Seed rows until `CWS_PUBLISHER_ID` + OAuth are configured) into `Store Reviews` and drafts a `Recommended Reply`. Once you set `Approved = true` / `Status = Approved (Ready to Post)`, either paste from Notion or ask your local agent (with Aside browser access on your signed-in Dev Console session) to paste approved Chrome replies and mark them `Posted`.
+3. **Strictly Read + Draft Store Review Workflow (Chrome Web Store + Firefox AMO):**
+   - Chrome Web Store API v2 (`https://chromewebstore.googleapis.com/v2/...`) only exposes **read-only** review endpoints (`fetchReviews` and `getRatingSummary`). To keep both stores symmetric and avoid holding store-write credentials inside Notion Worker, the worker treats **both Chrome Web Store and Firefox AMO as Read + Draft Only**.
+   - The worker syncs reviews (with Chrome `Mock Seed` fallback until `CWS_CLIENT_*`/`CWS_REFRESH_TOKEN` are configured) into `Store Reviews` and drafts a `Recommended Reply`. You review and copy-paste from Notion—or check `Approved` (`Status = Approved (Ready to Post)`) and ask your local agent (with Aside browser access on your signed-in store sessions) to paste them and mark them `Posted`.

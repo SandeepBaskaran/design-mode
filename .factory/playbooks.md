@@ -13,10 +13,11 @@ Never auto-tag or auto-merge. Open/update a release prep report or PR showing:
 2. The agent's **recommended bump** + one-line reasoning per merged PR/commit since the latest tag.
 3. Gate reminder: `npm run release:preflight` and `npm run verify` must pass before human merge.
 
-## 2. Store Reviews & Reply Drafting (`Store Reviews` DB)
+## 2. Store Reviews & Reply Drafting (`Store Reviews` DB — Read + Draft Only)
 
-- **Chrome Web Store**: Ingest via CWS API v2 `:fetchReviews` when `CWS_PUBLISHER_ID` + OAuth creds are configured; otherwise emit deterministic `Mock Seed` examples marked `Source = Mock Seed`. Never claim a CWS reply was auto-posted via API.
-- **Firefox AMO**: Ingest via `GET https://addons.mozilla.org/api/v5/ratings/rating/`. Draft concise, friendly replies referencing existing fixes/docs. Only post via AMO API after human sets `Approved = true` / `Status = Approved (Ready to Post)`.
+- **Chrome Web Store**: Ingest via CWS API v2 `:fetchReviews` when `CWS_PUBLISHER_ID` + OAuth creds are configured; otherwise emit deterministic `Mock Seed` examples marked `Source = Mock Seed`.
+- **Firefox AMO**: Ingest via public `GET https://addons.mozilla.org/api/v5/ratings/rating/`.
+- **Copy-Paste / Manual Paste Only**: Notion Worker never posts developer replies to either store. Draft concise replies in Notion, then copy-paste manually (or check `Approved` and have your signed-in browser assistant paste via Aside and mark `Posted`).
 - **Reply Tone**: Under 350 characters, acknowledge the specific UX/bug point, never leak internal secrets or unreleased promises, include exact next step or doc URL when helpful.
 
 ## 3. Triage & Fix Dispatch (`Ops & Telemetry` DB)
