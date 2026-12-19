@@ -1,0 +1,56 @@
+name: Release Prep Advisor
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: SemVer bump choice (auto-recommended inspects commits since latest tag)
+        required: true
+        default: auto-recommended
+        type: choice
+        options:
+          - auto-recommended
+          - patch
+          - minor
+          - major
+  schedule:
+    # Weekly Monday 07:00 UTC check for unreleased commits
+    - cron: '0 7 * * 1'
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  recommend:
+    name: Evaluate major / minor / patch release candidate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Compute SemVer recommendation
+        id: prep
+        env:
+          BUMP_OVERRIDE: ${{ github.event.inputs.bump || 'auto-recommended' }}
+        run: |
+          node scripts/release-prep.mjs --override "$BUMP_OVERRIDE" --format markdown > release-prep.md
+          cat release-prep.md >> "$GITHUB_STEP_SUMMARY"
+          commits=$(node -e "import('./scripts/release-prep.mjs').then(async () => {})" && node scripts/release-prep.mjs --format json | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(d.commitsCount);")
+          echo "commits=$commits" >> "$GITHUB_OUTPUT"
+      - name: Open or update Release Prep issue when commits await release
+        if: steps.prep.outputs.commits != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Release Prep: candidate awaiting decision"
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --repo "$GITHUB_REPOSITORY" --body-file release-prep.md
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file release-prep.md
+          fi
