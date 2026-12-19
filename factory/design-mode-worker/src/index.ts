@@ -143,7 +143,7 @@ worker.sync<"Review ID", typeof storeReviewsDb.config.schema, SyncSeenState>(
   {
     database: storeReviewsDb,
     mode: "incremental",
-    schedule: "1h",
+    schedule: "1d",
     execute: async (state) => {
       const seen = new Set(state?.seenKeys ?? []);
       const [chromeReviews, amoReviews] = await Promise.all([
@@ -188,7 +188,7 @@ worker.sync<"Signal ID", typeof opsTelemetryDb.config.schema>(
   {
     database: opsTelemetryDb,
     mode: "incremental",
-    schedule: "1h",
+    schedule: "1d",
     execute: async () => {
       const [ghSignals, phSignals] = await Promise.all([
         fetchGitHubOpsSignals(process.env),
@@ -223,7 +223,7 @@ worker.sync<"Candidate Key", typeof releaseTrainDb.config.schema>(
   {
     database: releaseTrainDb,
     mode: "incremental",
-    schedule: "6h",
+    schedule: "1d",
     execute: async () => {
       const snap = await fetchGitHubReleaseSnapshot(process.env);
       const rec = recommendRelease(

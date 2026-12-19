@@ -177,7 +177,7 @@ export async function fetchChromeStoreReviews(
     );
   }
 
-  const endpoint = `https://chromewebstore.googleapis.com/v2/publishers/${encodeURIComponent(publisherId)}/items/${encodeURIComponent(itemId)}:fetchReviews?pageSize=50&orderBy=createTime%20desc`;
+  const endpoint = `https://chromewebstore.googleapis.com/v2/publishers/${encodeURIComponent(publisherId)}/items/${encodeURIComponent(itemId)}:fetchReviews?pageSize=50&orderBy=create_time%20desc`;
   const res = await fetch(endpoint, {
     headers: { authorization: `Bearer ${token}` },
   });
@@ -188,6 +188,7 @@ export async function fetchChromeStoreReviews(
   const body = (await res.json()) as {
     reviews?: Array<{
       name?: string;
+      authorInfo?: { displayName?: string };
       reviewerDisplayName?: string;
       rating?: number;
       comment?: string;
@@ -201,7 +202,7 @@ export async function fetchChromeStoreReviews(
     const rawId = rev.name?.split("/").pop() || `row-${idx}`;
     const comment = rev.comment?.trim() || "(Rating without text comment)";
     const rating = Number(rev.rating ?? 5);
-    const reviewerName = rev.reviewerDisplayName || "Chrome User";
+    const reviewerName = rev.authorInfo?.displayName || rev.reviewerDisplayName || "Chrome User";
     const theme = classifyReviewTheme(comment, rating);
     return {
       reviewKey: `cws:${rawId}`,
