@@ -3,22 +3,91 @@
 // CSS, Tailwind, SCSS, JSX export + GitHub issue generation
 // ============================================================
 
+import { classifyBreakpoint, type Breakpoint } from '../shared';
 import type { StyleChange } from './change-tracker';
+
+// --- Shared Grouping & Formatting Helpers ---
+
+const BREAKPOINT_ORDER: Record<Breakpoint, number> = { desktop: 0, tablet: 1, mobile: 2 };
+
+export function normalizeCssProperty(prop: string): string {
+  if (prop.startsWith('--')) return prop;
+  return prop.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+}
+
+function effectiveBreakpoint(change: { breakpoint?: Breakpoint; viewportWidth?: number }): Breakpoint | undefined {
+  if (change.breakpoint) return change.breakpoint;
+  if (typeof change.viewportWidth === 'number' && Number.isFinite(change.viewportWidth)) {
+    return classifyBreakpoint(change.viewportWidth);
+  }
+  return undefined;
+}
+
+function mediaQueryForBreakpoint(bp?: Breakpoint): string | null {
+  if (bp === 'mobile') return '@media (max-width: 767px)';
+  if (bp === 'tablet') return '@media (min-width: 768px) and (max-width: 1023px)';
+  return null;
+}
+
+function breakpointCommentSuffix(bp?: Breakpoint, widths: number[] = []): string {
+  if (!bp || bp === 'desktop') return '';
+  const px = widths.length > 0 ? ` · ${widths.map(w => `${w}px`).join(', ')}` : '';
+  return `${bp}${px}`;
+}
+
+function formatJsPropertyKey(prop: string): string {
+  const kebab = normalizeCssProperty(prop);
+  if (kebab.startsWith('--')) return `'${kebab.replace(/'/g, "\\'")}'`;
+  const camel = kebab.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(camel) ? camel : `'${kebab.replace(/'/g, "\\'")}'`;
+}
+
+export function formatSingleCssRule(c: Pick<StyleChange, 'selector' | 'property' | 'newValue' | 'state' | 'breakpoint' | 'viewportWidth'>): string {
+  const prop = normalizeCssProperty(c.property);
+  const decl = `${prop}: ${c.newValue};`;
+  const state = c.state || '';
+  const inner = state === '@starting'
+    ? `@starting-style { ${c.selector} { ${decl} } }`
+    : `${c.selector}${state} { ${decl} }`;
+  const media = mediaQueryForBreakpoint(effectiveBreakpoint(c));
+  return media ? `${media} { ${inner} }` : inner;
+}
+
+export function renderGroupedCssRules(changes: StyleChange[]): string[] {
+  const groups = groupByStateSelector(changes);
+  const out: string[] = [];
+  const mediaBuckets = new Map<string, string[]>();
+
+  for (const g of groups) {
+    const decls = Array.from(g.props).map(([k, v]) => `  ${k}: ${v};`).join('\n');
+    const rule = g.state === '@starting'
+      ? `@starting-style {\n  ${g.selector} {\n${decls.replace(/^/gm, '  ')}\n  }\n}`
+      : `${g.selector}${g.state} {\n${decls}\n}`;
+    const media = mediaQueryForBreakpoint(g.breakpoint);
+    if (!media) {
+      out.push(rule);
+    } else {
+      let bucket = mediaBuckets.get(media);
+      if (!bucket) { bucket = []; mediaBuckets.set(media, bucket); }
+      bucket.push(rule);
+    }
+  }
+
+  for (const [media, rules] of mediaBuckets) {
+    const indented = rules
+      .join('\n\n')
+      .split('\n')
+      .map(line => (line ? `  ${line}` : line))
+      .join('\n');
+    out.push(`${media} {\n${indented}\n}`);
+  }
+  return out;
+}
 
 // --- CSS Export ---
 
 export function exportCSS(changes: StyleChange[]): string {
-  const groups = groupByStateSelector(changes);
-  const rules: string[] = [];
-  for (const g of groups) {
-    const decls = Array.from(g.props).map(([k, v]) => `  ${toKebab(k)}: ${v};`).join('\n');
-    if (g.state === '@starting') {
-      rules.push(`@starting-style {\n  ${g.selector} {\n${decls.replace(/^/gm, '  ')}\n  }\n}`);
-    } else {
-      rules.push(`${g.selector}${g.state} {\n${decls}\n}`);
-    }
-  }
-  return rules.join('\n\n');
+  return renderGroupedCssRules(changes).join('\n\n');
 }
 
 export function exportElementCSS(elementId: string): string {
@@ -77,21 +146,31 @@ export function exportTailwind(changes: StyleChange[]): string {
   const groups = groupByStateSelector(changes);
   const lines: string[] = [];
   for (const g of groups) {
-    // Pseudo-state props become Tailwind state variants (`hover:opacity-60`).
-    // @starting-style has no Tailwind equivalent — note it rather than
-    // silently folding the from-values into the base class list.
-    const variant = g.state === '@starting' ? '' : g.state.replace(/^:/, '').replace('focus-visible', 'focus') + (g.state ? ':' : '');
+    // Pseudo-state + breakpoint modifiers stack as Tailwind prefixes (`max-md:hover:opacity-60`).
+    // @starting-style has no single class equivalent — note it rather than flattening.
+    const bpPrefix = g.breakpoint === 'mobile'
+      ? 'max-md:'
+      : g.breakpoint === 'tablet'
+        ? 'md:max-lg:'
+        : '';
+    const statePrefix = !g.state || g.state === '@starting'
+      ? ''
+      : `${g.state.replace(/^:/, '')}:`;
+    const variant = `${bpPrefix}${statePrefix}`;
     const classes: string[] = [];
     const custom: string[] = [];
-    for (const [prop, val] of g.props) {
-      const kebab = toKebab(prop);
+    for (const [kebab, val] of g.props) {
       const mapper = cssToTailwind[kebab];
       let cls = '';
       if (mapper) cls = mapper(val);
       if (cls) classes.push(variant + cls);
       else custom.push(variant + `[${kebab}:${val.replace(/\s+/g, '_')}]`);
     }
-    lines.push(`/* ${g.selector}${g.state === '@starting' ? ' @starting-style' : g.state} */`);
+    const stateComment = g.state === '@starting' ? ' @starting-style' : g.state;
+    const bpSuffix = breakpointCommentSuffix(g.breakpoint, g.viewportWidths);
+    const media = mediaQueryForBreakpoint(g.breakpoint);
+    const bpComment = bpSuffix && media ? ` (${bpSuffix} — ${media})` : '';
+    lines.push(`/* ${g.selector}${stateComment}${bpComment} */`);
     lines.push(`class="${[...classes, ...custom].join(' ')}"`);
     lines.push('');
   }
@@ -101,40 +180,47 @@ export function exportTailwind(changes: StyleChange[]): string {
 // --- SCSS Export ---
 
 export function exportSCSS(changes: StyleChange[]): string {
-  const groups = groupByStateSelector(changes);
-  const rules: string[] = [];
-  for (const g of groups) {
-    const decls = Array.from(g.props).map(([k, v]) => `  ${toKebab(k)}: ${v};`).join('\n');
-    if (g.state === '@starting') {
-      rules.push(`@starting-style {\n  ${g.selector} {\n${decls.replace(/^/gm, '  ')}\n  }\n}`);
-    } else {
-      rules.push(`${g.selector}${g.state} {\n${decls}\n}`);
-    }
-  }
-  return `// Design Mode — SCSS Export\n// Generated ${new Date().toISOString()}\n\n${rules.join('\n\n')}`;
+  const body = renderGroupedCssRules(changes).join('\n\n');
+  return `// Design Mode — SCSS Export\n// Generated ${new Date().toISOString()}\n\n${body}`;
 }
 
 // --- JSX Export ---
 
-export function exportJSX(changes: StyleChange[]): string {
+export function exportJSX(
+  changes: StyleChange[],
+  counter = { index: 0, totalObjects: groupByStateSelector(changes).filter(g => !g.state).length },
+): string {
   const groups = groupByStateSelector(changes);
   const lines: string[] = [];
   for (const g of groups) {
+    const bpSuffix = breakpointCommentSuffix(g.breakpoint, g.viewportWidths);
+    const media = mediaQueryForBreakpoint(g.breakpoint);
     // Inline style objects can't express pseudo-states / @starting-style —
     // emit those as a note so the values aren't silently dropped or, worse,
     // merged into the base style object as if they were unconditional.
     if (g.state) {
-      const decls = Array.from(g.props).map(([k, v]) => `${toKebab(k)}: ${v}`).join('; ');
-      lines.push(`// ${g.selector}${g.state === '@starting' ? ' @starting-style' : g.state} — needs a CSS rule / styled-component, not inline style:`);
+      const decls = Array.from(g.props, ([k, v]) => `${formatJsPropertyKey(k)}: ${/^\d+(\.\d+)?$/.test(v) ? v : `'${v}'`}`).join(', ');
+      const scope = [g.state === '@starting' ? '@starting-style' : g.state, bpSuffix && media ? `${bpSuffix} (${media})` : '']
+        .filter(Boolean)
+        .join(' · ');
+      lines.push(`// ${g.selector}${scope ? ` (${scope})` : ''} — needs a CSS rule / styled-component, not inline style:`);
       lines.push(`//   ${decls}`);
       lines.push('');
       continue;
     }
+    counter.index += 1;
+    const baseName = g.breakpoint === 'mobile'
+      ? 'mobileStyles'
+      : g.breakpoint === 'tablet'
+        ? 'tabletStyles'
+        : 'styles';
+    const varName = counter.totalObjects <= 1 ? baseName : `${baseName}${counter.index}`;
     const entries = Array.from(g.props).map(([k, v]) => {
       const isNumeric = /^\d+(\.\d+)?$/.test(v);
-      return `  ${k}: ${isNumeric ? v : `'${v}'`}`;
+      return `  ${formatJsPropertyKey(k)}: ${isNumeric ? v : `'${v}'`}`;
     }).join(',\n');
-    lines.push(`// ${g.selector}\nconst styles = {\n${entries}\n};`);
+    const bpComment = bpSuffix && media ? ` — ${bpSuffix} (${media})` : '';
+    lines.push(`// ${g.selector}${bpComment}\nconst ${varName} = {\n${entries}\n};`);
     lines.push('');
   }
   return lines.join('\n');
@@ -194,33 +280,55 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 
 // --- Helpers ---
 
-function groupBySelector(changes: StyleChange[]): Map<string, Map<string, string>> {
-  const map = new Map<string, Map<string, string>>();
-  for (const c of changes) {
-    if (!map.has(c.selector)) map.set(c.selector, new Map());
-    map.get(c.selector)!.set(c.property, c.newValue);
-  }
-  return map;
+// Groups changes by (selector, state, breakpoint) so Motion state-variants
+// (`:hover`, `:active`, `@starting`) and responsive edits stay isolated instead
+// of collapsing into unconditional base rules, and mixed property spellings
+// (`animationDuration` vs `animation-duration`) deduplicate cleanly.
+export interface StateGroup {
+  selector: string;
+  state: string;
+  breakpoint?: Breakpoint;
+  viewportWidths: number[];
+  props: Map<string, string>;
 }
-
-// Groups changes by (selector, state) so Motion state-variants (`:hover`,
-// `@starting`) export as their own rules instead of collapsing into the
-// element's base rule. Insertion order keeps base rules ahead of variants.
-interface StateGroup { selector: string; state: string; props: Map<string, string>; }
-function groupByStateSelector(changes: StyleChange[]): StateGroup[] {
+export function groupByStateSelector(changes: StyleChange[]): StateGroup[] {
   const map = new Map<string, StateGroup>();
   for (const c of changes) {
     const state = c.state || '';
-    const key = c.selector + '||' + state;
-    if (!map.has(key)) map.set(key, { selector: c.selector, state, props: new Map() });
-    map.get(key)!.props.set(c.property, c.newValue);
+    const bp = effectiveBreakpoint(c);
+    const key = `${c.selector}\0${state}\0${bp ?? ''}`;
+    let group = map.get(key);
+    if (!group) {
+      group = {
+        selector: c.selector,
+        state,
+        ...(bp ? { breakpoint: bp } : {}),
+        viewportWidths: [],
+        props: new Map(),
+      };
+      map.set(key, group);
+    }
+    if (
+      typeof c.viewportWidth === 'number' &&
+      Number.isFinite(c.viewportWidth) &&
+      !group.viewportWidths.includes(c.viewportWidth)
+    ) {
+      group.viewportWidths.push(c.viewportWidth);
+      group.viewportWidths.sort((a, b) => a - b);
+    }
+    group.props.set(normalizeCssProperty(c.property), c.newValue);
   }
-  // Base rules first, then variants, so an exported `:hover` follows its base.
-  return Array.from(map.values()).sort((a, b) => (a.state ? 1 : 0) - (b.state ? 1 : 0));
+  // Base desktop rules first, then tablet/mobile media rules; base before state variants.
+  return Array.from(map.values()).sort((a, b) => {
+    const bpA = BREAKPOINT_ORDER[a.breakpoint ?? 'desktop'];
+    const bpB = BREAKPOINT_ORDER[b.breakpoint ?? 'desktop'];
+    if (bpA !== bpB) return bpA - bpB;
+    return (a.state ? 1 : 0) - (b.state ? 1 : 0);
+  });
 }
 
 function toKebab(s: string): string {
-  return s.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+  return normalizeCssProperty(s);
 }
 
 function getVisualProps(): string[] {

@@ -1,4 +1,13 @@
 import { state, type StyleChange } from './state.js';
+import {
+  breakpointCommentSuffix,
+  formatJsPropertyKey,
+  formatStateLabel,
+  groupStyleChanges,
+  mediaQueryForBreakpoint,
+  normalizeCssProperty,
+  renderGroupedCssRules,
+} from './style-export.js';
 import { requestFromExtension, isExtensionConnected, sendToExtension } from './websocket-server.js';
 import { stopFeedbackSession, waitForHandoff, type ToolExtra } from './feedback-session.js';
 
@@ -17,10 +26,6 @@ function classifyLocalExtensionError(e: any): string {
   return 'unknown';
 }
 
-function toKebab(s: string): string {
-  return s.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
-}
-
 type ExportFormat = 'css' | 'tailwind' | 'scss' | 'jsx' | 'markdown' | 'prompt';
 
 export type ToolContent =
@@ -35,22 +40,8 @@ export type ToolResult = {
 export type { ToolExtra } from './feedback-session.js';
 export type ToolDispatch = (name: string, args?: Record<string, unknown>, extra?: ToolExtra) => Promise<ToolResult>;
 
-function groupBySelector(changes: StyleChange[]): Map<string, Map<string, string>> {
-  const bySelector = new Map<string, Map<string, string>>();
-  for (const c of changes) {
-    if (!bySelector.has(c.selector)) bySelector.set(c.selector, new Map());
-    bySelector.get(c.selector)!.set(c.property, c.newValue);
-  }
-  return bySelector;
-}
-
 function renderCss(changes: StyleChange[]): string {
-  const rules: string[] = [];
-  for (const [sel, props] of groupBySelector(changes)) {
-    const decls = Array.from(props).map(([k, v]) => `  ${toKebab(k)}: ${v};`).join('\n');
-    rules.push(`${sel} {\n${decls}\n}`);
-  }
-  return rules.join('\n\n');
+  return renderGroupedCssRules(changes).join('\n\n');
 }
 
 function renderScss(changes: StyleChange[]): string {
@@ -67,27 +58,58 @@ function renderTailwind(changes: StyleChange[]): string {
     'cursor': v => `cursor-${v}`,
   };
   const lines: string[] = [];
-  for (const [sel, props] of groupBySelector(changes)) {
+  for (const g of groupStyleChanges(changes)) {
+    const bpPrefix = g.breakpoint === 'mobile'
+      ? 'max-md:'
+      : g.breakpoint === 'tablet'
+        ? 'md:max-lg:'
+        : '';
+    const statePrefix = !g.state || g.state === '@starting'
+      ? ''
+      : `${g.state.replace(/^:/, '')}:`;
+    const prefix = `${bpPrefix}${statePrefix}`;
     const classes: string[] = [];
-    for (const [prop, val] of props) {
-      const kebab = toKebab(prop);
+    for (const [kebab, val] of g.props) {
       const mapper = cssToTw[kebab];
       const cls = mapper ? mapper(val) : '';
-      classes.push(cls || `[${kebab}:${val.replace(/\s+/g, '_')}]`);
+      classes.push(prefix + (cls || `[${kebab}:${val.replace(/\s+/g, '_')}]`));
     }
-    lines.push(`/* ${sel} */\nclass="${classes.join(' ')}"`);
+    const stateComment = g.state === '@starting' ? ' @starting-style' : g.state;
+    const bpSuffix = breakpointCommentSuffix(g.breakpoint, g.viewportWidths);
+    const media = mediaQueryForBreakpoint(g.breakpoint);
+    const bpComment = bpSuffix && media ? ` (${bpSuffix} — ${media})` : '';
+    lines.push(`/* ${g.selector}${stateComment}${bpComment} */\nclass="${classes.join(' ')}"`);
   }
   return lines.join('\n\n');
 }
 
-function renderJsx(changes: StyleChange[]): string {
+function renderJsx(changes: StyleChange[], counter = { index: 0, totalObjects: 0 }): string {
+  const groups = groupStyleChanges(changes);
   const blocks: string[] = [];
-  for (const [sel, props] of groupBySelector(changes)) {
-    const entries = Array.from(props).map(([k, v]) => {
+  for (const g of groups) {
+    const bpSuffix = breakpointCommentSuffix(g.breakpoint, g.viewportWidths);
+    const media = mediaQueryForBreakpoint(g.breakpoint);
+    if (g.state) {
+      const decls = Array.from(g.props, ([k, v]) => `${formatJsPropertyKey(k)}: ${/^\d+(\.\d+)?$/.test(v) ? v : `'${v}'`}`).join(', ');
+      const scope = [g.state === '@starting' ? '@starting-style' : g.state, bpSuffix && media ? `${bpSuffix} (${media})` : '']
+        .filter(Boolean)
+        .join(' · ');
+      blocks.push(`// ${g.selector}${scope ? ` (${scope})` : ''} — needs a CSS rule / styled-component, not inline style:\n//   ${decls}`);
+      continue;
+    }
+    counter.index += 1;
+    const baseName = g.breakpoint === 'mobile'
+      ? 'mobileStyles'
+      : g.breakpoint === 'tablet'
+        ? 'tabletStyles'
+        : 'styles';
+    const varName = counter.totalObjects <= 1 ? baseName : `${baseName}${counter.index}`;
+    const entries = Array.from(g.props).map(([k, v]) => {
       const isNum = /^\d+(\.\d+)?$/.test(v);
-      return `  ${k}: ${isNum ? v : `'${v}'`}`;
+      return `  ${formatJsPropertyKey(k)}: ${isNum ? v : `'${v}'`}`;
     }).join(',\n');
-    blocks.push(`// ${sel}\nconst styles = {\n${entries}\n};`);
+    const bpComment = bpSuffix && media ? ` — ${bpSuffix} (${media})` : '';
+    blocks.push(`// ${g.selector}${bpComment}\nconst ${varName} = {\n${entries}\n};`);
   }
   return blocks.join('\n\n');
 }
@@ -123,9 +145,10 @@ function renderPromptExport(): string {
       : '';
 
   for (const c of styles) {
+    const stateTag = c.state ? ` (${formatStateLabel(c.state)})` : '';
     entries.push({
       t: c.timestamp,
-      line: `- [style] \`${c.selector}\`: ${toKebab(c.property)} ${c.oldValue} → ${c.newValue}${bpTag(c)} (id: ${c.id})`,
+      line: `- [style] \`${c.selector}\`: ${normalizeCssProperty(c.property)} ${c.oldValue} → ${c.newValue}${stateTag}${bpTag(c)} (id: ${c.id})`,
     });
   }
   for (const c of texts) {
@@ -163,13 +186,24 @@ function renderExport(format: ExportFormat): string {
   if (format === 'markdown' || format === 'prompt') {
     return renderPromptExport();
   }
-  const render = { css: renderCss, tailwind: renderTailwind, scss: renderScss, jsx: renderJsx }[format];
   const routes = new Map<string, StyleChange[]>();
   for (const change of state.getStyleChanges()) {
     const route = change.routeKey ?? change.pageUrl ?? '';
     if (!routes.has(route)) routes.set(route, []);
     routes.get(route)!.push(change);
   }
+  if (format === 'jsx') {
+    let totalObjects = 0;
+    for (const changes of routes.values()) {
+      totalObjects += groupStyleChanges(changes).filter(g => !g.state).length;
+    }
+    const counter = { index: 0, totalObjects };
+    return Array.from(routes, ([route, changes]) => {
+      const label = route.replace(/\*\//g, '* /').replace(/[\r\n\u2028\u2029]/g, ' ');
+      return `${route ? `/* Route: ${label} */\n` : ''}${renderJsx(changes, counter)}`;
+    }).join('\n\n');
+  }
+  const render = { css: renderCss, tailwind: renderTailwind, scss: renderScss }[format];
   return Array.from(routes, ([route, changes]) => {
     const label = route.replace(/\*\//g, '* /').replace(/[\r\n\u2028\u2029]/g, ' ');
     return `${route ? `/* Route: ${label} */\n` : ''}${render(changes)}`;

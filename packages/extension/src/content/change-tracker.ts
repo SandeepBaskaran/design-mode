@@ -3,6 +3,7 @@
 // Records style/text/DOM changes, generates CSS diffs, syncs to server
 // ============================================================
 
+import { formatSingleCssRule, renderGroupedCssRules } from './export';
 import { getElementById, generateSelector, describeElement, getComputedStyleSubset, reserveIdsAtLeast } from './helpers';
 import { authoredTokenValueFor, bumpStyleGen } from './token-engine';
 import { DEFAULT_WS_PORT, DATA_ATTR, classifyBreakpoint, type Breakpoint } from '../shared';
@@ -425,26 +426,29 @@ function rebuildStyleSheet() {
 
 function upsertRule(elementId: string, property: string, value: string, state = '') {
   watchStyleAnchor(elementId);
+  const propKey = kebab(property);
   if (state) {
     if (!appliedVariants.has(elementId)) appliedVariants.set(elementId, new Map());
     const states = appliedVariants.get(elementId)!;
     if (!states.has(state)) states.set(state, new Map());
-    states.get(state)!.set(property, value);
+    states.get(state)!.set(propKey, value);
   } else {
     if (!appliedRules.has(elementId)) appliedRules.set(elementId, new Map());
-    appliedRules.get(elementId)!.set(property, value);
+    appliedRules.get(elementId)!.set(propKey, value);
   }
-  if (property === 'animationName' || property === 'animation-name') {
+  if (propKey === 'animation-name') {
     if (BUILTIN_KEYFRAMES[value]) injectedKeyframes.add(value);
   }
   rebuildStyleSheet();
 }
 
 function removeRule(elementId: string, property: string, state = '') {
+  const propKey = kebab(property);
   if (state) {
     const states = appliedVariants.get(elementId);
     const props = states?.get(state);
     if (!props) return;
+    props.delete(propKey);
     props.delete(property);
     if (props.size === 0) states!.delete(state);
     if (states!.size === 0) appliedVariants.delete(elementId);
@@ -453,6 +457,7 @@ function removeRule(elementId: string, property: string, state = '') {
   }
   const props = appliedRules.get(elementId);
   if (!props) return;
+  props.delete(propKey);
   props.delete(property);
   if (props.size === 0) appliedRules.delete(elementId);
   rebuildStyleSheet();
@@ -1051,7 +1056,7 @@ export function applyStyleChange(
   // entry's group fields (the new gesture re-classifies it). Calls
   // without meta leave group fields untouched — a no-meta dedupe is
   // assumed to be a follow-up edit in the same context.
-  const existingIdx = styleChanges.findIndex(c => c.elementId === elementId && c.property === property && (c.state || '') === state);
+  const existingIdx = styleChanges.findIndex(c => c.elementId === elementId && kebab(c.property) === k && (c.state || '') === state);
   if (existingIdx !== -1) {
     const existing = styleChanges[existingIdx];
     // A base override reverts when it returns to the element's own prior
@@ -1395,17 +1400,7 @@ export function setChangesStatus(status: ChangeStatus, ids?: string[]): number {
 }
 
 export function generateCSSBlock(): string {
-  const bySelector = new Map<string, Map<string, string>>();
-  for (const c of styleChanges) {
-    if (!bySelector.has(c.selector)) bySelector.set(c.selector, new Map());
-    const kebab = c.property.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
-    bySelector.get(c.selector)!.set(kebab, c.newValue);
-  }
-  const rules: string[] = [];
-  for (const [sel, props] of bySelector) {
-    const decls = Array.from(props).map(([k,v]) => `  ${k}: ${v};`).join('\n');
-    rules.push(`${sel} {\n${decls}\n}`);
-  }
+  const rules = renderGroupedCssRules(styleChanges);
   // Add DOM changes as comments
   for (const d of domChanges) {
     rules.push(`/* DOM: ${d.action} ${d.tagName} (${d.selector}) */`);
@@ -1443,10 +1438,11 @@ export function getChangeReport() {
       viewportWidth: c.viewportWidth, breakpoint: c.breakpoint,
       selector, label: c.label, property: c.property,
       oldValue: c.oldValue, newValue: c.newValue,
+      ...(c.state ? { state: c.state } : {}),
       ...(c.groupId ? { groupId: c.groupId } : {}),
       ...(c.groupKind ? { groupKind: c.groupKind } : {}),
       ...(c.groupLabel ? { groupLabel: c.groupLabel } : {}),
-      cssRule: `${selector} { ${c.property.replace(/[A-Z]/g,m=>'-'+m.toLowerCase())}: ${c.newValue}; }`,
+      cssRule: formatSingleCssRule({ ...c, selector }),
     };
   });
   const consolMap = new Map<string, {
@@ -1545,7 +1541,13 @@ export async function getSiteChangeReport() {
     textChanges: routeGroups.flatMap((group, i) => withRoute(i === 0 && activeRouteLoaded ? active.textChanges : group.textChanges, group)),
     domChanges: routeGroups.flatMap((group, i) => withRoute(i === 0 && activeRouteLoaded ? active.domChanges : group.domChanges, group)),
     comments: routeGroups.flatMap(group => withRoute(group.comments, group)),
-    cssBlock: routeGroups.map(group => `/* Route: ${group.url.replace(/\*\//g, '* /')} */\n` + group.styleChanges.map(c => `${c.selector} { ${kebab(c.property)}: ${c.newValue}; }`).join('\n')).join('\n\n'),
+    cssBlock: routeGroups.map(group => {
+      const rules = renderGroupedCssRules(group.styleChanges);
+      for (const d of group.domChanges) {
+        rules.push(`/* DOM: ${d.action} ${d.tagName} (${d.selector}) */`);
+      }
+      return `/* Route: ${group.url.replace(/\*\//g, '* /')} */\n` + rules.join('\n\n');
+    }).join('\n\n'),
   };
 }
 

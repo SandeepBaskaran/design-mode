@@ -3,6 +3,13 @@
 // Stores style/text/DOM changes, comments, and active sessions.
 // ============================================================
 
+import {
+  effectiveBreakpoint,
+  formatSingleCssRule,
+  normalizeCssProperty,
+  renderGroupedCssRules,
+} from './style-export.js';
+
 // Lifecycle a coding agent drives over MCP. Mirrors @design-mode/shared
 // ChangeStatus. Absent ⇒ 'todo'.
 export type ChangeStatus = 'todo' | 'in_progress' | 'resolved';
@@ -27,6 +34,7 @@ export interface RouteMetadata {
 export interface StyleChange extends RouteMetadata, ViewportContext {
   id: string; elementId: string; selector: string;
   property: string; oldValue: string; newValue: string;
+  state?: string;
   timestamp: number;
   status?: ChangeStatus;
 }
@@ -84,9 +92,9 @@ export interface ChangeSession {
     oldValue: string; newValue: string; system?: string; cssRule: string;
   }>;
   tokenGuidance?: string;
-  styleChanges: Array<RouteMetadata & {
+  styleChanges: Array<RouteMetadata & ViewportContext & {
     selector: string; property: string;
-    oldValue: string; newValue: string; cssRule: string;
+    oldValue: string; newValue: string; state?: string; cssRule: string;
   }>;
   textChanges: Array<RouteMetadata & { selector: string; oldText: string; newText: string; attributeName?: string }>;
   cssBlock: string;
@@ -100,10 +108,6 @@ export interface MCPSession {
   lastActivity: number;
   styleChanges: StyleChange[];
   textChanges: TextChange[];
-}
-
-function toKebab(s: string): string {
-  return s.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
 }
 
 class DesignModeState {
@@ -238,25 +242,44 @@ class DesignModeState {
   // Built from live arrays, not the SESSION_UPDATE snapshot: incremental
   // events and status changes must also be reflected in each route group.
   getChangeReport(): object {
-    const byRouteSelector = new Map<string, Map<string, StyleChange>>();
+    const byRouteBucket = new Map<string, Map<string, StyleChange>>();
+    const stylesByRoute = new Map<string, { pageUrl?: string; items: StyleChange[] }>();
+
     for (const c of this.styleChanges) {
-      const key = JSON.stringify([this.routeKey(c), c.selector]);
-      if (!byRouteSelector.has(key)) byRouteSelector.set(key, new Map());
-      byRouteSelector.get(key)!.set(c.property, c);
-    }
-    const changes: Array<RouteMetadata & { selector: string; property: string; oldValue: string; newValue: string; cssRule: string }> = [];
-    const cssByRoute = new Map<string, { pageUrl?: string; rules: string[] }>();
-    for (const props of byRouteSelector.values()) {
-      const first = props.values().next().value!;
-      const decls: string[] = [];
-      for (const c of props.values()) {
-        const kebab = toKebab(c.property);
-        changes.push({ ...this.routeMetadata(c), ...viewportContext(c), selector: c.selector, property: c.property, oldValue: c.oldValue, newValue: c.newValue, cssRule: `${c.selector} { ${kebab}: ${c.newValue}; }` });
-        decls.push(`  ${kebab}: ${c.newValue};`);
+      const rKey = this.routeKey(c);
+      const bp = effectiveBreakpoint(c) ?? '';
+      const key = JSON.stringify([rKey, c.selector, c.state || '', bp]);
+      if (!byRouteBucket.has(key)) byRouteBucket.set(key, new Map());
+      byRouteBucket.get(key)!.set(normalizeCssProperty(c.property), c);
+
+      if (!stylesByRoute.has(rKey)) {
+        stylesByRoute.set(rKey, { pageUrl: c.pageUrl ?? c.routeKey, items: [] });
       }
-      const key = this.routeKey(first);
-      if (!cssByRoute.has(key)) cssByRoute.set(key, { pageUrl: first.pageUrl ?? first.routeKey, rules: [] });
-      cssByRoute.get(key)!.rules.push(`${first.selector} {\n${decls.join('\n')}\n}`);
+      stylesByRoute.get(rKey)!.items.push(c);
+    }
+
+    const changes: Array<RouteMetadata & ViewportContext & {
+      selector: string; property: string;
+      oldValue: string; newValue: string; state?: string; cssRule: string;
+    }> = [];
+    for (const props of byRouteBucket.values()) {
+      for (const c of props.values()) {
+        changes.push({
+          ...this.routeMetadata(c),
+          ...viewportContext(c),
+          selector: c.selector,
+          property: c.property,
+          oldValue: c.oldValue,
+          newValue: c.newValue,
+          ...(c.state ? { state: c.state } : {}),
+          cssRule: formatSingleCssRule(c),
+        });
+      }
+    }
+
+    const cssByRoute = new Map<string, { pageUrl?: string; rules: string[] }>();
+    for (const [rKey, { pageUrl, items }] of stylesByRoute) {
+      cssByRoute.set(rKey, { pageUrl, rules: renderGroupedCssRules(items) });
     }
     const routeGroups = this.session?.routeGroups?.map(group => {
       const belongs = (c: RouteMetadata) => this.routeKey(c) === group.routeKey;
@@ -305,9 +328,20 @@ class DesignModeState {
       screenshot: `get_screenshot({ commentId: "${c.id}" })`,
     }));
     report.items = [
-      ...this.styleChanges.map(c => ({ ...this.routeMetadata(c), id: c.id, kind: 'style', selector: c.selector, property: c.property, status: c.status || 'todo' })),
-      ...this.textChanges.map(c => ({ ...this.routeMetadata(c), id: c.id, kind: 'text', selector: c.selector, status: c.status || 'todo' })),
-      ...this.domChanges.map(c => ({ ...this.routeMetadata(c), id: c.id, kind: 'dom', selector: c.selector, action: c.action, status: c.status || 'todo' })),
+      ...this.styleChanges.map(c => ({
+        ...this.routeMetadata(c),
+        id: c.id,
+        kind: 'style',
+        selector: c.selector,
+        property: normalizeCssProperty(c.property),
+        status: c.status || 'todo',
+        ...(c.state ? { state: c.state } : {}),
+        ...viewportContext(c),
+        oldValue: c.oldValue,
+        newValue: c.newValue,
+      })),
+      ...this.textChanges.map(c => ({ ...this.routeMetadata(c), id: c.id, kind: 'text', selector: c.selector, status: c.status || 'todo', ...viewportContext(c) })),
+      ...this.domChanges.map(c => ({ ...this.routeMetadata(c), id: c.id, kind: 'dom', selector: c.selector, action: c.action, status: c.status || 'todo', ...viewportContext(c) })),
       ...this.getComments().map(c => ({ ...this.routeMetadata(c), id: c.id, kind: 'comment', selector: c.selector, status: c.resolved ? 'resolved' : 'todo' })),
     ];
     if (this.handoff) {

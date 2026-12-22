@@ -12,30 +12,62 @@ function routeMetadata(change: RouteMetadata): RouteMetadata {
   };
 }
 
-export type McpItem = RouteMetadata & {
+function normalizeProperty(prop: string): string {
+  if (prop.startsWith('--')) return prop;
+  return prop.replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+}
+
+type ResponsiveContext = {
+  viewportWidth?: number;
+  breakpoint?: string;
+};
+
+function responsiveContext(change: ResponsiveContext): ResponsiveContext {
+  return {
+    ...(change.viewportWidth !== undefined ? { viewportWidth: change.viewportWidth } : {}),
+    ...(change.breakpoint !== undefined ? { breakpoint: change.breakpoint } : {}),
+  };
+}
+
+export type McpItem = RouteMetadata & ResponsiveContext & {
   id: string;
   kind: McpItemKind;
   selector: string;
   status: string;
   property?: string;
+  state?: string;
+  oldValue?: string;
+  newValue?: string;
   action?: string;
 };
 
 export function buildMcpItems(input: {
-  styleChanges?: Array<RouteMetadata & { id: string; selector: string; property: string; status?: string }>;
-  textChanges?: Array<RouteMetadata & { id: string; selector: string; status?: string }>;
-  domChanges?: Array<RouteMetadata & { id: string; selector: string; action: string; status?: string }>;
+  styleChanges?: Array<RouteMetadata & ResponsiveContext & {
+    id: string; selector: string; property: string; status?: string;
+    state?: string; oldValue?: string; newValue?: string;
+  }>;
+  textChanges?: Array<RouteMetadata & ResponsiveContext & { id: string; selector: string; status?: string }>;
+  domChanges?: Array<RouteMetadata & ResponsiveContext & { id: string; selector: string; action: string; status?: string }>;
   comments?: Array<RouteMetadata & { id: string; selector: string; resolved?: boolean }>;
 }): McpItem[] {
   return [
     ...(input.styleChanges || []).map(c => ({
-      ...routeMetadata(c), id: c.id, kind: 'style' as const, selector: c.selector, property: c.property, status: c.status || 'todo',
+      ...routeMetadata(c),
+      id: c.id,
+      kind: 'style' as const,
+      selector: c.selector,
+      property: normalizeProperty(c.property),
+      status: c.status || 'todo',
+      ...(c.state ? { state: c.state } : {}),
+      ...responsiveContext(c),
+      ...(c.oldValue !== undefined ? { oldValue: c.oldValue } : {}),
+      ...(c.newValue !== undefined ? { newValue: c.newValue } : {}),
     })),
     ...(input.textChanges || []).map(c => ({
-      ...routeMetadata(c), id: c.id, kind: 'text' as const, selector: c.selector, status: c.status || 'todo',
+      ...routeMetadata(c), id: c.id, kind: 'text' as const, selector: c.selector, status: c.status || 'todo', ...responsiveContext(c),
     })),
     ...(input.domChanges || []).map(c => ({
-      ...routeMetadata(c), id: c.id, kind: 'dom' as const, selector: c.selector, action: c.action, status: c.status || 'todo',
+      ...routeMetadata(c), id: c.id, kind: 'dom' as const, selector: c.selector, action: c.action, status: c.status || 'todo', ...responsiveContext(c),
     })),
     ...(input.comments || []).map(c => ({
       ...routeMetadata(c), id: c.id, kind: 'comment' as const, selector: c.selector, status: c.resolved ? 'resolved' : 'todo',
