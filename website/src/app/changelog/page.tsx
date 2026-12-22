@@ -68,10 +68,10 @@ export default function ChangelogPage() {
         data={articleSchema({
           title: "Design Mode Changelog",
           description:
-            "Dated release highlights for Design Mode, including v3.3.2 (December 14, 2026).",
+            "Dated release highlights for Design Mode, including v3.4.0 (December 22, 2026).",
           url: "https://designmode.app/changelog",
           datePublished: releases[releases.length - 1]?.date ?? "2026-12-03",
-          dateModified: latest?.date ?? "2026-12-14",
+          dateModified: latest?.date ?? "2026-12-22",
           type: "TechArticle",
         })}
       />
