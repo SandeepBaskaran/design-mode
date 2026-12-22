@@ -67,11 +67,9 @@ export function mediaQueryForBreakpoint(bp?: BreakpointTier): string | null {
 
 export function formatJsPropertyKey(prop: string): string {
   const kebab = normalizeCssProperty(prop);
-  if (kebab.startsWith('--')) return `'${kebab.replace(/'/g, "\\'")}'`;
+  if (kebab.startsWith('--')) return JSON.stringify(kebab);
   const camel = kebab.replace(/-([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
-  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(camel)
-    ? camel
-    : `'${kebab.replace(/'/g, "\\'")}'`;
+  return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(camel) ? camel : JSON.stringify(kebab);
 }
 
 export function formatStateLabel(state?: string): string {
