@@ -76,7 +76,7 @@ export async function GET(req: Request): Promise<Response> {
         controller.enqueue(encoder.encode(`event: ${event}\ndata: ${data}\n\n`));
         return true;
       };
-      await send('hello', JSON.stringify({ tenantId, version: '3.3.2' }));
+      await send('hello', JSON.stringify({ tenantId, version: '3.4.0' }));
       try { await touchExtensionPresence(tenantId); } catch {}
 
       // Initial presence snapshot so the side panel doesn't wait

@@ -140,7 +140,7 @@ test('failure events carry error_code, and a fixed diagnostic description only w
 test('shortcut, navigation, and settings events stay strictly allowlisted with no raw hex or free text', async () => {
   const received: any[] = [];
   const analytics = createAnalytics(config, {
-    firefox: false, manifest: { version: '3.3.2' }, readConsent: async () => undefined,
+    firefox: false, manifest: { version: '3.4.0' }, readConsent: async () => undefined,
     permissions: async () => ({}), environment: () => ({}),
     fetch: async (_: unknown, init?: RequestInit) => { received.push(JSON.parse(init!.body as string)); return new Response(); },
   });

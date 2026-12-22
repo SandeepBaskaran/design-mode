@@ -8,6 +8,25 @@ versions use [SemVer](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [3.4.0] — 2026-12-22
+
+### Added
+
+- Cloud MCP missing-capability reporting via `reportMissing` (`get_more_tools`) with privacy scrubbing across `mcp-cloud`.
+- Proactive Software Factory automation setup (`factory/design-mode-worker/`, `.factory/` playbooks, human-gated `.github/workflows/agent-fix.yml`, weekly/manual `release-prep.yml`, and public-safe `AGENTS.md` guidance).
+
+### Changed
+
+- Improved Cloud MCP session continuity across tool calls, faster offline health probes, and resilient Local/Extension action error recovery.
+- Normalized mixed camelCase/kebab-case CSS property names (`animationDuration` vs `animation-duration`) across extension tracking, `items[].property`, `cssBlock`, and `export_changes`.
+- `export_changes({ format: "jsx" })` now emits valid camelCase JS object keys (quoting CSS custom properties), unique style object identifiers (`styles1`, `styles2`, `mobileStyles1`, `tabletStyles1`) across multi-element/multi-route exports, and keeps conditional pseudo-state rules out of resting inline style objects.
+
+### Fixed
+
+- **Interaction states & breakpoint scoping in MCP outputs (#111):** Preserved `state` (`:hover`, `:active`, `:focus-visible`, `@starting`) across `getChangeReport()`, `styleChanges`, `items[]`, `cssRule`, `cssBlock`, and all `export_changes` formats (`css`, `scss`, `tailwind`, `jsx`, `markdown`, `prompt`), plus scoped `mobile` (`<= 767px`) and `tablet` (`768px..1023px`) edits inside `@media` blocks and Tailwind responsive prefixes (`max-md:`, `md:max-lg:`).
+- **Invalid JSX & duplicate CSS declarations in exports (#112):** Fixed duplicate `const styles` / hyphenated keys in JSX exports and eliminated duplicate declarations when presets and advanced controls edit the same CSS property with different casings.
+- Fixed async `aria-pressed` inspect toggle verification in browser E2E tests.
+
 ## [3.3.2] — 2026-12-14
 
 ### Added

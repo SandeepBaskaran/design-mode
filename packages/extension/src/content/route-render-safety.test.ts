@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { renderGroupedCssRules } from './export.ts';
 
 const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
 const trackerSource = readFileSync(new URL('./change-tracker.ts', import.meta.url), 'utf8');
@@ -234,7 +235,7 @@ test('agent reports retain destination records before DOM replay', async () => {
     exports: {}, activeRouteLoaded: false,
     getSiteRouteGroups: async () => [{ ...records, url: 'https://example.com/b', routeKey: 'https://example.com/b', comments: [] }],
     getChangeReport: () => ({ styleChanges: [], textChanges: [], domChanges: [] }),
-    kebab: (s: string) => s,
+    renderGroupedCssRules,
   });
   vm.runInContext(ts.transpileModule(reportFunction.getText(trackerAst), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, context);
   const report = await (context as any).exports.getSiteChangeReport();

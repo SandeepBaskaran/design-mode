@@ -48,7 +48,7 @@ import {
 import { getTokenIndex, invalidateTokenIndex, authoredTokenValueFor } from './token-engine';
 import { isViewportPageElement } from './viewport-page';
 import { setTokenEdit, resetTokenEdit, clearAllTokenEdits, getTokenEdits, peekTokenEdit } from './root-var-store';
-import { exportCSS, exportTailwind, exportSCSS, exportJSX, copyToClipboard } from './export';
+import { exportCSS, exportTailwind, exportSCSS, exportJSX, copyToClipboard, groupByStateSelector } from './export';
 import { buildDomTree, isPageContentSealed } from './dom-tree';
 import { updateComment, addComment, addRegionComment, getPageComments, deleteComment, hideAllPins as hideCommentPins, showAllPins as showCommentPins, setCommentResolved, setCommentPinOffset, persistPageComments, renderPageComments, restoreCommentPins } from './comments';
 import { buildCloudSessionSummary, buildMcpItems } from './mcp-items';
@@ -911,9 +911,15 @@ function renderStoredRouteMarkdown(group: Awaited<ReturnType<typeof getStoredSit
 
 async function renderSiteExportText(format: string): Promise<string> {
   const groups = await getSiteRouteGroups();
+  const jsxCounter = format === 'jsx'
+    ? { index: 0, totalObjects: groups.reduce((n, g) => n + groupByStateSelector(g.styleChanges).filter(s => !s.state).length, 0) }
+    : undefined;
   return groups.map((group, index) => {
     if (['css', 'tailwind', 'scss', 'jsx'].includes(format)) {
-      const render = format === 'tailwind' ? exportTailwind : format === 'scss' ? exportSCSS : format === 'jsx' ? exportJSX : exportCSS;
+      if (format === 'jsx') {
+        return `/* Route: ${group.url.replace(/\*\//g, '* /')} */\n${exportJSX(group.styleChanges, jsxCounter)}`;
+      }
+      const render = format === 'tailwind' ? exportTailwind : format === 'scss' ? exportSCSS : exportCSS;
       return `/* Route: ${group.url.replace(/\*\//g, '* /')} */\n${render(group.styleChanges)}`;
     }
     if (index === 0 && !pendingRouteReplay) return `## Route: ${group.url}\n\n` + (format === 'enhanced-github' ? exportEnhancedGitHubIssue() : exportMarkdown(group.comments));

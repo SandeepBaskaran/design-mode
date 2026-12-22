@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import { state } from '../src/state.js';
 import { executeLocalTool } from '../src/tools.js';
 
@@ -152,5 +153,142 @@ test('executeLocalTool formats ordered prompt and markdown exports across all ch
   const mdRes = await executeLocalTool('export_changes', { format: 'markdown' });
   assert.equal(mdRes.isError, undefined);
   assert.equal(mdRes.content[0]?.text, promptText);
+  state.clear();
+});
+
+test('preserves :active/:hover/@starting states and breakpoint scoping across get_changes and export_changes (#111, #112)', async () => {
+  state.clear();
+  const route = 'http://localhost:3000/demo';
+  const styleChanges = [
+    {
+      id: 's-tab1-tr', elementId: 'dm-1', selector: '.tabs > button.tab:nth-of-type(1)',
+      property: 'transitionDuration', oldValue: '0s', newValue: '200ms',
+      viewportWidth: 402, breakpoint: 'mobile' as const, timestamp: 1, pageUrl: route, routeKey: route,
+    },
+    {
+      id: 's-tab1-act', elementId: 'dm-1', selector: '.tabs > button.tab:nth-of-type(1)',
+      property: 'scale', oldValue: 'none', newValue: '0.96', state: ':active',
+      viewportWidth: 402, breakpoint: 'mobile' as const, timestamp: 2, pageUrl: route, routeKey: route,
+    },
+    {
+      id: 's-tab2-tr', elementId: 'dm-2', selector: '.tabs > button.tab:nth-of-type(2)',
+      property: 'transition-duration', oldValue: '0s', newValue: '200ms',
+      viewportWidth: 402, breakpoint: 'mobile' as const, timestamp: 3, pageUrl: route, routeKey: route,
+    },
+    {
+      id: 's-tab2-act', elementId: 'dm-2', selector: '.tabs > button.tab:nth-of-type(2)',
+      property: 'scale', oldValue: 'none', newValue: '0.96', state: ':active',
+      viewportWidth: 402, breakpoint: 'mobile' as const, timestamp: 4, pageUrl: route, routeKey: route,
+    },
+    {
+      id: 's-tab2-hov', elementId: 'dm-2', selector: '.tabs > button.tab:nth-of-type(2)',
+      property: 'backgroundColor', oldValue: 'transparent', newValue: '#f2f2f7', state: ':hover',
+      viewportWidth: 402, breakpoint: 'mobile' as const, timestamp: 5, pageUrl: route, routeKey: route,
+    },
+  ];
+  state.updateSession({
+    pageUrl: route,
+    pageTitle: 'Demo',
+    styleChanges: [],
+    textChanges: [],
+    cssBlock: '',
+    routeGroups: [{ url: route, routeKey: route, styleChanges, textChanges: [], domChanges: [], comments: [] }],
+  });
+  state.replaceChanges({ styleChanges });
+
+  const reportRes = await executeLocalTool('get_changes', {});
+  const report = JSON.parse(reportRes.content[0]?.text || '{}');
+
+  // Every :active / :hover entry stays distinct on top-level styleChanges, routeGroups, and items
+  const activeEntries = report.styleChanges.filter((c: any) => c.property === 'scale');
+  assert.equal(activeEntries.length, 2);
+  for (const e of activeEntries) {
+    assert.equal(e.state, ':active');
+    assert.equal(e.breakpoint, 'mobile');
+    assert.equal(e.viewportWidth, 402);
+    assert.match(e.cssRule, /@media \(max-width: 767px\) \{ \.tabs > button\.tab:nth-of-type\(\d\):active \{ scale: 0\.96; \} \}/);
+  }
+  const hoverItem = report.items.find((i: any) => i.id === 's-tab2-hov');
+  assert.equal(hoverItem.state, ':hover');
+  assert.equal(hoverItem.property, 'background-color');
+  assert.equal(hoverItem.breakpoint, 'mobile');
+  assert.equal(hoverItem.viewportWidth, 402);
+
+  // cssBlock keeps :active/:hover out of base resting selectors and inside mobile @media
+  assert.match(report.cssBlock, /@media \(max-width: 767px\)/);
+  assert.match(report.cssBlock, /\.tabs > button\.tab:nth-of-type\(1\):active \{\s+scale: 0\.96;\s+\}/);
+  assert.match(report.cssBlock, /\.tabs > button\.tab:nth-of-type\(2\):hover \{\s+background-color: #f2f2f7;\s+\}/);
+  assert.doesNotMatch(report.cssBlock, /\.tabs > button\.tab:nth-of-type\(1\) \{\s+[^}]*scale: 0\.96/);
+
+  // JSX must parse as valid JS with unique identifiers, camelCase keys, and no :active in base objects
+  const jsxText = (await executeLocalTool('export_changes', { format: 'jsx' })).content[0]?.text || '';
+  new vm.Script(jsxText);
+  assert.match(jsxText, /transitionDuration:\s*'200ms'/);
+  assert.match(jsxText, /const mobileStyles1 =/);
+  assert.match(jsxText, /const mobileStyles2 =/);
+  assert.match(jsxText, /\/\/ \.tabs > button\.tab:nth-of-type\(1\) \(:active · mobile · 402px/);
+
+  // Tailwind includes responsive + state prefixes
+  const twText = (await executeLocalTool('export_changes', { format: 'tailwind' })).content[0]?.text || '';
+  assert.match(twText, /max-md:active:\[scale:0\.96\]/);
+  assert.match(twText, /max-md:hover:\[background-color:#f2f2f7\]/);
+
+  // Prompt & Markdown preserve (on press) / (on hover)
+  const promptText = (await executeLocalTool('export_changes', { format: 'prompt' })).content[0]?.text || '';
+  assert.match(promptText, /scale none → 0\.96 \(on press\) _\(mobile · 402px\)_/);
+  assert.match(promptText, /background-color transparent → #f2f2f7 \(on hover\) _\(mobile · 402px\)_/);
+  state.clear();
+});
+
+test('scopes multi-breakpoint edits by media tier and deduplicates mixed-case CSS properties (#111, #112)', async () => {
+  state.clear();
+  state.replaceChanges({
+    styleChanges: [
+      {
+        id: 'bp-mob', elementId: 'e1', selector: '#demo > button.play',
+        property: 'fontSize', oldValue: '14px', newValue: '15px',
+        viewportWidth: 375, breakpoint: 'mobile', timestamp: 1,
+      },
+      {
+        id: 'bp-tab', elementId: 'e1', selector: '#demo > button.play',
+        property: 'borderTopLeftRadius', oldValue: '54px', newValue: '10px',
+        viewportWidth: 800, breakpoint: 'tablet', timestamp: 2,
+      },
+      {
+        id: 'bp-desk', elementId: 'e1', selector: '#demo > button.play',
+        property: 'color', oldValue: 'rgb(51, 51, 51)', newValue: '#1a5fb4',
+        viewportWidth: 1280, breakpoint: 'desktop', timestamp: 3,
+      },
+      {
+        id: 'anim-1', elementId: 'e2', selector: '#demo span.label',
+        property: 'animation-duration', oldValue: '0s', newValue: '1s',
+        timestamp: 4,
+      },
+      {
+        id: 'anim-2', elementId: 'e2', selector: '#demo span.label',
+        property: 'animationDuration', oldValue: '1s', newValue: '2s',
+        timestamp: 5,
+      },
+    ],
+  });
+
+  const report = JSON.parse((await executeLocalTool('get_changes', {})).content[0]?.text || '{}');
+  assert.match(report.cssBlock, /@media \(min-width: 768px\) and \(max-width: 1023px\) \{[\s\S]*border-top-left-radius: 10px;/);
+  assert.match(report.cssBlock, /@media \(max-width: 767px\) \{[\s\S]*font-size: 15px;/);
+  assert.match(report.cssBlock, /^#demo > button\.play \{\s+color: #1a5fb4;\s+\}/);
+
+  // Mixed kebab-case + camelCase deduplicates to latest value across CSS and items[]
+  const cssText = (await executeLocalTool('export_changes', { format: 'css' })).content[0]?.text || '';
+  assert.equal((cssText.match(/animation-duration:/g) || []).length, 1);
+  assert.match(cssText, /animation-duration: 2s;/);
+  assert.equal(report.items.find((i: any) => i.id === 'anim-1').property, 'animation-duration');
+  assert.equal(report.items.find((i: any) => i.id === 'anim-2').property, 'animation-duration');
+
+  // Top-level desktop + tablet + mobile JS export remains valid JS
+  const jsxText = (await executeLocalTool('export_changes', { format: 'jsx' })).content[0]?.text || '';
+  new vm.Script(jsxText);
+  assert.match(jsxText, /const styles1 =/);
+  assert.match(jsxText, /const tabletStyles3 =/);
+  assert.match(jsxText, /const mobileStyles4 =/);
   state.clear();
 });

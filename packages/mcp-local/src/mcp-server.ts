@@ -14,7 +14,7 @@ export function createMcpServer(
   options?: CreateMcpServerOptions,
 ): McpServer {
   const server = new McpServer(
-    { name: 'design-mode', version: '3.3.2' },
+    { name: 'design-mode', version: '3.4.0' },
     { instructions: MCP_SERVER_INSTRUCTIONS },
   );
   instrumentLocalServer(server, options?.posthog, options?.logger);

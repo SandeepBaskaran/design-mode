@@ -79,7 +79,7 @@ const TOOL_TIMEOUT_MS = 12_000;
 const OFFLINE_GRACE_MS = 400;
 const PROTOCOL_VERSION = '2024-11-05';
 // Keep in sync with APP_VERSION in packages/shared/src/constants.ts.
-const SERVER_VERSION = '3.3.2';
+const SERVER_VERSION = '3.4.0';
 const SAFE_SESSION_ID_RE = /^[a-zA-Z0-9._:-]{4,512}$/;
 
 function resolveClientInfoFallback(sessionId: string | undefined): SessionClientInfo | null {

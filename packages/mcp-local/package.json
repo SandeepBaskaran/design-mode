@@ -1,6 +1,6 @@
 {
   "name": "@designmode-app/mcp-local",
-  "version": "3.3.2",
+  "version": "3.4.0",
   "private": false,
   "description": "Local MCP companion server — bridges the Design Mode extension to coding agents over a localhost WebSocket.",
   "license": "MIT",

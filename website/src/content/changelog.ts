@@ -19,6 +19,16 @@ export type Release = {
 
 export const releases: Release[] = [
   {
+    version: "3.4.0",
+    date: "2026-12-22",
+    headline: "Interaction state & breakpoint-scoped MCP exports, valid JSX output, deduplicated CSS properties, and resilient Cloud MCP sessions.",
+    highlights: [
+      "MCP get_changes and export_changes now preserve Motion interaction states (:hover, :active, :focus-visible, @starting) and viewport breakpoints (mobile <= 767px and tablet 768px–1023px @media rules, Tailwind max-md:/md:max-lg: variants, and on press/on hover labels).",
+      "export_changes (JSX) now emits valid camelCase keys and unique style identifiers across multiple elements or routes, and mixed-case properties like animation-duration / animationDuration collapse cleanly into a single declaration.",
+      "Improved Cloud MCP session stitching, faster offline handling, privacy-scrubbed missing-capability reporting (get_more_tools), and inspect-action reliability fixes.",
+    ],
+  },
+  {
     version: "3.3.2",
     date: "2026-12-14",
     headline: "One-command npx Local MCP server, Codex/OpenCode setup, ordered prompt exports, and clean inspect-off overlays.",

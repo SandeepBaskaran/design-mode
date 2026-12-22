@@ -62,3 +62,30 @@ it('preserves partial route metadata without inventing missing fields', () => {
   assert.equal(items[0].pageUrl, 'https://example.test/a');
   assert.equal('routeKey' in items[0], false);
 });
+
+it('preserves state/viewport metadata and normalizes mixed property casing', () => {
+  const items = buildMcpItems({
+    styleChanges: [{
+      id: 's1',
+      selector: '.tab',
+      property: 'animationDuration',
+      oldValue: '1s',
+      newValue: '2s',
+      state: ':active',
+      viewportWidth: 402,
+      breakpoint: 'mobile',
+    }],
+  });
+  assert.deepEqual(items, [{
+    id: 's1',
+    kind: 'style',
+    selector: '.tab',
+    property: 'animation-duration',
+    status: 'todo',
+    state: ':active',
+    viewportWidth: 402,
+    breakpoint: 'mobile',
+    oldValue: '1s',
+    newValue: '2s',
+  }]);
+});

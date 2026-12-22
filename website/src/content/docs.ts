@@ -108,9 +108,9 @@ export const docs: DocPage[] = [
       "VS Code MCP",
       "Claude Desktop MCP",
     ],
-    dateModified: "2026-12-03",
+    dateModified: "2026-12-22",
     intro:
-      "Start with the copyable setup prompt at https://designmode.app/mcp, or configure your client below. Examples match the 3.3.2 setup guides (reviewed 3 December 2026). MCP support, policy and reload behaviour vary by client version.",
+      "Start with the copyable setup prompt at https://designmode.app/mcp, or configure your client below. Examples match the 3.4.0 setup guides (reviewed 22 December 2026). MCP support, policy and reload behaviour vary by client version.",
     sections: [
       {
         heading: "1. Cloud — the default",
