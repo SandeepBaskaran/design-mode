@@ -14,6 +14,7 @@ import { recommendRelease, type BumpType } from "./semver.ts";
 import {
   fetchAmoReviews,
   fetchChromeStoreReviews,
+  selectStoreReviewsToSync,
 } from "./stores.ts";
 
 const worker = new Worker();
@@ -136,6 +137,7 @@ const releaseTrainDb = worker.database("releaseTrain", {
 
 interface SyncSeenState {
   seenKeys?: string[];
+  postedKeys?: string[];
 }
 
 worker.sync<"Review ID", typeof storeReviewsDb.config.schema, SyncSeenState>(
@@ -145,19 +147,19 @@ worker.sync<"Review ID", typeof storeReviewsDb.config.schema, SyncSeenState>(
     mode: "incremental",
     schedule: "1d",
     execute: async (state) => {
-      const seen = new Set(state?.seenKeys ?? []);
       const [chromeReviews, amoReviews] = await Promise.all([
         fetchChromeStoreReviews(process.env),
         fetchAmoReviews(process.env),
       ]);
       const all = [...chromeReviews, ...amoReviews];
-
-      // Never overwrite rows already synced so human `Approved` / `Posted` edits stay intact.
-      const fresh = all.filter((r) => !seen.has(r.reviewKey));
-      for (const r of fresh) seen.add(r.reviewKey);
+      const selection = selectStoreReviewsToSync(
+        all,
+        state,
+        process.env.POSTED_REVIEW_KEYS,
+      );
 
       return {
-        changes: fresh.map((r) => ({
+        changes: selection.items.map(({ review: r, replied }) => ({
           type: "upsert" as const,
           key: r.reviewKey,
           properties: {
@@ -169,7 +171,7 @@ worker.sync<"Review ID", typeof storeReviewsDb.config.schema, SyncSeenState>(
             "User Comment": Builder.richText(r.comment.slice(0, 1900)),
             Theme: Builder.select(r.theme),
             "Recommended Reply": Builder.richText(r.recommendedReply),
-            Status: Builder.select(r.hasDeveloperReply ? "Posted" : "Drafted"),
+            Status: Builder.select(replied ? "Posted" : "Drafted"),
             Approved: Builder.checkbox(false),
             "Extension Version": Builder.richText(r.extensionVersion),
             "Reviewed At": Builder.dateTime(r.reviewedAt),
@@ -177,7 +179,10 @@ worker.sync<"Review ID", typeof storeReviewsDb.config.schema, SyncSeenState>(
           },
         })),
         hasMore: false,
-        nextState: { seenKeys: Array.from(seen).slice(-500) },
+        nextState: {
+          seenKeys: selection.nextSeenKeys,
+          postedKeys: selection.nextPostedKeys,
+        },
       };
     },
   },
@@ -187,7 +192,7 @@ worker.sync<"Signal ID", typeof opsTelemetryDb.config.schema>(
   "opsTelemetrySync",
   {
     database: opsTelemetryDb,
-    mode: "incremental",
+    mode: "replace",
     schedule: "1d",
     execute: async () => {
       const [ghSignals, phSignals] = await Promise.all([
@@ -480,13 +485,32 @@ worker.tool("markReviewReplied", {
     pageId: j.string().describe("Notion page ID from getApprovedStoreReplies."),
   }),
   execute: async ({ pageId }, { notion }) => {
-    await notion.pages.update({
-      page_id: pageId,
-      properties: {
-        Status: { select: { name: "Posted" } },
-      },
-    });
-    return { updated: true, pageId, status: "Posted" };
+    try {
+      await notion.pages.update({
+        page_id: pageId,
+        properties: {
+          Status: { select: { name: "Posted" } },
+        },
+      });
+      return {
+        updated: true,
+        pageId,
+        status: "Posted",
+        message: "Updated Store Reviews page status to Posted.",
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("read-only property")) {
+        return {
+          updated: false,
+          pageId,
+          status: "Drafted",
+          message:
+            "Synced Status is read-only in Notion API; add Review ID to POSTED_REVIEW_KEYS worker env (AMO auto-detects replies) and trigger storeReviewsSync.",
+        };
+      }
+      throw err;
+    }
   },
 });
 
