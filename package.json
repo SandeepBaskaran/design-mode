@@ -45,7 +45,7 @@
     "node": ">=22.22.0"
   },
   "dependencies": {
-    "sass": "^1.109.0",
+    "sass": "^2.2.0",
     "zod": "3.25.76"
   },
   "devDependencies": {
