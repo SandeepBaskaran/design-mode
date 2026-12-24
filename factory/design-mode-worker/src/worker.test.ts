@@ -6,6 +6,7 @@ import {
   extractDatabaseIdsFromSearch,
   extractDataSourceIdsFromOutput,
 } from "../scripts/deploy-and-organize.mjs";
+import worker from "./index.ts";
 import { verifyGitHubSignature } from "./github.ts";
 import { bumpSemver, classifyCommit, recommendRelease } from "./semver.ts";
 import {
@@ -13,6 +14,7 @@ import {
   draftRecommendedReply,
   fetchAmoReviews,
   fetchChromeStoreReviews,
+  selectStoreReviewsToSync,
 } from "./stores.ts";
 
 describe("SemVer release prep advisor", () => {
@@ -165,5 +167,54 @@ describe("Managed DB discovery and auto-move", () => {
       "22222222-2222-4222-8222-222222222222",
       "33333333-3333-4333-8333-333333333333",
     ]);
+  });
+});
+
+describe("Worker sync modes and review reply transition", () => {
+  it("configures opsTelemetrySync with replace mode so closed issues auto-clear", () => {
+    const syncCap = worker.capabilities.find(
+      (cap) => cap._tag === "sync" && cap.key === "opsTelemetrySync",
+    );
+    assert.ok(syncCap);
+    assert.equal(
+      (syncCap.config as { mode?: string }).mode,
+      "replace",
+    );
+  });
+
+  it("re-upserts already-seen reviews as Posted when replied via AMO or POSTED_REVIEW_KEYS", async () => {
+    const [sample] = await fetchAmoReviews({ STORE_REVIEW_MODE: "mock" });
+    const draft = { ...sample, reviewKey: "cws:rev-1", hasDeveloperReply: false };
+    const first = selectStoreReviewsToSync([draft], undefined, "");
+    assert.equal(first.items.length, 1);
+    assert.equal(first.items[0].replied, false);
+
+    // Unchanged run skips already-seen draft.
+    const unchanged = selectStoreReviewsToSync(
+      [draft],
+      { seenKeys: first.nextSeenKeys, postedKeys: first.nextPostedKeys },
+      "",
+    );
+    assert.equal(unchanged.items.length, 0);
+
+    // Marking key in POSTED_REVIEW_KEYS triggers one-time upsert to Posted.
+    const markedPosted = selectStoreReviewsToSync(
+      [draft],
+      { seenKeys: first.nextSeenKeys, postedKeys: first.nextPostedKeys },
+      "cws:rev-1",
+    );
+    assert.equal(markedPosted.items.length, 1);
+    assert.equal(markedPosted.items[0].replied, true);
+
+    // Subsequent runs skip already-posted key cleanly.
+    const settled = selectStoreReviewsToSync(
+      [draft],
+      {
+        seenKeys: markedPosted.nextSeenKeys,
+        postedKeys: markedPosted.nextPostedKeys,
+      },
+      "cws:rev-1",
+    );
+    assert.equal(settled.items.length, 0);
   });
 });

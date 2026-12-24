@@ -304,3 +304,52 @@ export async function fetchAmoReviews(
     throw new Error("Failed to fetch Firefox AMO reviews");
   }
 }
+
+export interface StoreReviewSyncSelection {
+  items: Array<{ review: NormalizedStoreReview; replied: boolean }>;
+  nextSeenKeys: string[];
+  nextPostedKeys: string[];
+}
+
+export function parsePostedReviewKeys(raw?: string): Set<string> {
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(/[\s,]+/)
+      .map((entry) => entry.trim())
+      .filter(Boolean),
+  );
+}
+
+/**
+ * Selects unseen reviews plus already-seen reviews that newly transitioned to replied/posted.
+ */
+export function selectStoreReviewsToSync(
+  reviews: NormalizedStoreReview[],
+  state: { seenKeys?: string[]; postedKeys?: string[] } | undefined,
+  postedEnv?: string,
+): StoreReviewSyncSelection {
+  const seen = new Set(state?.seenKeys ?? []);
+  const posted = new Set(state?.postedKeys ?? []);
+  const envPosted = parsePostedReviewKeys(postedEnv);
+  const items: Array<{ review: NormalizedStoreReview; replied: boolean }> = [];
+
+  for (const review of reviews) {
+    const replied = review.hasDeveloperReply || envPosted.has(review.reviewKey);
+    const isNew = !seen.has(review.reviewKey);
+    const newlyPosted = replied && !posted.has(review.reviewKey);
+    if (!isNew && !newlyPosted) continue;
+
+    seen.add(review.reviewKey);
+    if (replied) {
+      posted.add(review.reviewKey);
+    }
+    items.push({ review, replied });
+  }
+
+  return {
+    items,
+    nextSeenKeys: Array.from(seen).slice(-500),
+    nextPostedKeys: Array.from(posted).slice(-500),
+  };
+}
