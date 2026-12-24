@@ -15,9 +15,9 @@
     "test": "node --test test/*.test.cjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "@posthog/mcp": "^1.15.0",
-    "posthog-node": "^6.9.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@posthog/mcp": "^1.16.2",
+    "posthog-node": "^6.13.2",
     "redis": "^4.7.0",
     "zod": "3.25.76"
   },
