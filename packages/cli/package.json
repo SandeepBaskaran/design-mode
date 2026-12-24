@@ -32,8 +32,8 @@
     "@types/ws": "^8.18.2",
     "esbuild": "0.28.2",
     "tsx": "^4.23.16",
-    "ws": "^8.23.2",
-    "@modelcontextprotocol/sdk": "^1.32.2"
+    "ws": "^8.23.4",
+    "@modelcontextprotocol/sdk": "^1.32.3"
   },
   "publishConfig": {
     "access": "public"

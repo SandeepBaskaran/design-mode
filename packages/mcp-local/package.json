@@ -31,15 +31,15 @@
   },
   "devDependencies": {
     "@design-mode/shared": "*",
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "@posthog/mcp": "^1.15.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@posthog/mcp": "^1.16.2",
     "@types/node": "^22.20.8",
     "@types/ws": "^8.18.2",
     "esbuild": "0.28.2",
-    "posthog-node": "^6.9.0",
+    "posthog-node": "^6.13.2",
     "tsx": "^4.23.16",
     "typescript": "^5.7.0",
-    "ws": "^8.23.2",
+    "ws": "^8.23.4",
     "zod": "3.25.76"
   },
   "publishConfig": {

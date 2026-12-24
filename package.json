@@ -49,7 +49,7 @@
     "zod": "3.25.76"
   },
   "devDependencies": {
-    "playwright": "^1.66.0",
+    "playwright": "^1.66.1",
     "web-ext": "^10.10.0"
   },
   "overrides": {
