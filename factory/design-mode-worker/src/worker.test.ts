@@ -8,7 +8,6 @@ import {
 } from "../scripts/deploy-and-organize.mjs";
 import worker from "./index.ts";
 import { verifyGitHubSignature } from "./github.ts";
-import { bumpSemver, classifyCommit, recommendRelease } from "./semver.ts";
 import {
   classifyReviewTheme,
   draftRecommendedReply,
@@ -16,39 +15,6 @@ import {
   fetchChromeStoreReviews,
   selectStoreReviewsToSync,
 } from "./stores.ts";
-
-describe("SemVer release prep advisor", () => {
-  it("computes patch, minor, and major targets without rolling at 9", () => {
-    assert.equal(bumpSemver("3.3.2", "patch"), "3.3.3");
-    assert.equal(bumpSemver("3.3.2", "minor"), "3.4.0");
-    assert.equal(bumpSemver("3.3.2", "major"), "4.0.0");
-    assert.equal(bumpSemver("3.9.4", "minor"), "3.10.0");
-  });
-
-  it("recommends minor when non-breaking feat commits landed", () => {
-    const rec = recommendRelease("3.3.2", "v3.3.2", [
-      { sha: "1fd1563", message: "fix(e2e): await async aria-pressed update" },
-      { sha: "d778377", message: "feat(mcp-cloud): enable reportMissing (get_more_tools)" },
-    ]);
-    assert.equal(rec.recommendedBump, "minor");
-    assert.equal(rec.recommendedVersion, "3.4.0");
-    assert.deepEqual(rec.targets, {
-      patch: "3.3.3",
-      minor: "3.4.0",
-      major: "4.0.0",
-    });
-  });
-
-  it("recommends major on BREAKING CHANGE or ! commit", () => {
-    const classified = classifyCommit("feat(mcp)!: remove legacy endpoint");
-    assert.equal(classified.bump, "major");
-    const rec = recommendRelease("3.3.2", "v3.3.2", [
-      { sha: "abc1234", message: "feat(mcp)!: drop v1 routing" },
-    ]);
-    assert.equal(rec.recommendedBump, "major");
-    assert.equal(rec.recommendedVersion, "4.0.0");
-  });
-});
 
 describe("Store review mock fallback, classification, and drafting", () => {
   it("returns Chrome Web Store mock reviews when CWS_PUBLISHER_ID is unset", async () => {
@@ -144,16 +110,10 @@ describe("Managed DB discovery and auto-move", () => {
           parent: { database_id: "db-2" },
           title: [{ plain_text: "Ops & Telemetry" }],
         },
-        {
-          object: "database",
-          id: "db-3",
-          title: [{ plain_text: "Release Train" }],
-        },
       ],
     });
     assert.equal(ids.get("Store Reviews"), "db-1");
     assert.equal(ids.get("Ops & Telemetry"), "db-2");
-    assert.equal(ids.get("Release Train"), "db-3");
 
     const samplePageId = "11111111-1111-4111-8111-111111111111";
     const args = buildMoveDatabaseArgs("db-1", samplePageId);
@@ -171,7 +131,7 @@ describe("Managed DB discovery and auto-move", () => {
 });
 
 describe("Worker sync modes and review reply transition", () => {
-  it("configures opsTelemetrySync with replace mode so closed issues auto-clear", () => {
+  it("configures opsTelemetrySync with replace mode and omits Release Train capabilities", () => {
     const syncCap = worker.capabilities.find(
       (cap) => cap._tag === "sync" && cap.key === "opsTelemetrySync",
     );
@@ -179,6 +139,14 @@ describe("Worker sync modes and review reply transition", () => {
     assert.equal(
       (syncCap.config as { mode?: string }).mode,
       "replace",
+    );
+    assert.equal(
+      worker.capabilities.some((cap) => cap.key === "releaseTrainSync"),
+      false,
+    );
+    assert.equal(
+      worker.capabilities.some((cap) => cap.key === "analyzeReleaseCandidate"),
+      false,
     );
   });
 

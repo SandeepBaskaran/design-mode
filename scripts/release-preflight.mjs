@@ -84,7 +84,6 @@ export const LEFTOVER_IGNORED_FILES = new Set([
   'factory/design-mode-worker/src/worker.test.ts',
   'packages/extension/src/content/cloud-readiness.test.ts',
   'scripts/release-preflight.test.mjs',
-  'scripts/release-prep.test.mjs',
   'scripts/release-workflow.test.mjs',
   'website/src/content/blog.ts',
 ]);

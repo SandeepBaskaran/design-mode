@@ -1,17 +1,11 @@
 # Factory Playbooks
 
-## 1. Release Prep & SemVer Recommendation (`major | minor | patch`)
+## 1. Intentional Releases (`RELEASING.md`)
 
-Aligned with `RELEASING.md`:
+Versions are bumped intentionally by the maintainer rather than automated on commit prefixes. Whenever preparing a release PR:
 
-- **`patch` (`a.b.c -> a.b.(c+1)`)**: Bug fixes, reliability/telemetry fixes, dependency updates, docs/copy fixes. No new user-facing capability or breaking change.
-- **`minor` (`a.b.c -> a.(b+1).0`)**: Backwards-compatible additions — new extension tab/shortcut/setting, new MCP tool/parameter, new browser target, new client integration snippet. **Default recommendation whenever user-facing capabilities landed since the last `v*.*.*` tag.**
-- **`major` (`a.b.c -> (a+1).0.0`)**: Breaking MCP schema/tool removal, incompatible storage migration, or new manifest permissions requiring Chrome/Firefox user re-consent.
-
-Never auto-tag or auto-merge. Open/update a release prep report or PR showing:
-1. All 3 concrete target versions (`patch`, `minor`, `major`) computed from the current version.
-2. The agent's **recommended bump** + one-line reasoning per merged PR/commit since the latest tag.
-3. Gate reminder: `npm run release:preflight` and `npm run verify` must pass before human merge.
+- Follow `RELEASING.md` (`patch` for fixes, `minor` for backwards-compatible user-facing additions, `major` for breaking changes or new manifest permissions requiring re-consent).
+- Gate reminder: `npm run release:preflight` and `npm run verify` must pass before human merge; never auto-tag or auto-merge.
 
 ## 2. Store Reviews & Reply Drafting (`Store Reviews` DB — Read + Draft Only)
 

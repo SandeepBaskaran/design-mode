@@ -5,12 +5,9 @@ import { j } from "@notionhq/workers/schema-builder";
 import {
   DEFAULT_GITHUB_REPO,
   fetchGitHubOpsSignals,
-  fetchGitHubReleaseSnapshot,
-  triggerGitHubWorkflow,
   verifyGitHubSignature,
 } from "./github.ts";
 import { fetchPostHogSignals } from "./posthog.ts";
-import { recommendRelease, type BumpType } from "./semver.ts";
 import {
   fetchAmoReviews,
   fetchChromeStoreReviews,
@@ -97,36 +94,6 @@ const opsTelemetryDb = worker.database("opsTelemetry", {
       ]),
       "Source URL": Schema.url(),
       "Detected At": Schema.date(),
-    },
-  },
-});
-
-const releaseTrainDb = worker.database("releaseTrain", {
-  type: "managed",
-  initialTitle: "Release Train",
-  primaryKeyProperty: "Candidate Key",
-  schema: {
-    databaseIcon: Builder.emojiIcon("🚀"),
-    properties: {
-      "Release Candidate": Schema.title(),
-      "Candidate Key": Schema.richText(),
-      "Current Version": Schema.richText(),
-      "Recommended Bump": Schema.select([
-        { name: "patch", color: "gray" },
-        { name: "minor", color: "blue" },
-        { name: "major", color: "red" },
-      ]),
-      "Patch Example": Schema.richText(),
-      "Minor Example": Schema.richText(),
-      "Major Example": Schema.richText(),
-      "Agent Rationale": Schema.richText(),
-      Status: Schema.select([
-        { name: "Proposed", color: "default" },
-        { name: "Approved for Release PR", color: "yellow" },
-        { name: "Draft PR Open", color: "blue" },
-        { name: "Released", color: "green" },
-      ]),
-      "Repo URL": Schema.url(),
     },
   },
 });
@@ -223,51 +190,6 @@ worker.sync<"Signal ID", typeof opsTelemetryDb.config.schema>(
   },
 );
 
-worker.sync<"Candidate Key", typeof releaseTrainDb.config.schema>(
-  "releaseTrainSync",
-  {
-    database: releaseTrainDb,
-    mode: "incremental",
-    schedule: "1d",
-    execute: async () => {
-      const snap = await fetchGitHubReleaseSnapshot(process.env);
-      const rec = recommendRelease(
-        snap.currentVersion,
-        snap.latestTag,
-        snap.commits,
-      );
-      const repo = process.env.GITHUB_REPO || DEFAULT_GITHUB_REPO;
-      const key = `next-from-${rec.currentVersion}`;
-
-      return {
-        changes: [
-          {
-            type: "upsert" as const,
-            key,
-            properties: {
-              "Release Candidate": Builder.title(
-                `v${rec.recommendedVersion} (${rec.recommendedBump} recommended from ${rec.currentVersion})`,
-              ),
-              "Candidate Key": Builder.richText(key),
-              "Current Version": Builder.richText(rec.currentVersion),
-              "Recommended Bump": Builder.select(rec.recommendedBump),
-              "Patch Example": Builder.richText(rec.targets.patch),
-              "Minor Example": Builder.richText(rec.targets.minor),
-              "Major Example": Builder.richText(rec.targets.major),
-              "Agent Rationale": Builder.richText(rec.reasons.join("\n").slice(0, 1900)),
-              Status: Builder.select("Proposed"),
-              "Repo URL": Builder.url(
-                `https://github.com/${repo}/compare/${encodeURIComponent(rec.latestTag)}...main`,
-              ),
-            },
-          },
-        ],
-        hasMore: false,
-      };
-    },
-  },
-);
-
 // ============================================================================
 // 3. Notion Query Helper for `Store Reviews`
 // ============================================================================
@@ -322,20 +244,18 @@ function readPlainTextProp(prop: unknown): string {
 worker.tool("runFactorySweep", {
   title: "Run Design Mode Factory Sweep",
   description:
-    "Runs a consolidated read-only sweep across Store Reviews (Chrome + Firefox, or mock fallback), Ops/Telemetry signals, and the SemVer release recommendation (major | minor | patch with concrete version examples).",
+    "Runs a consolidated read-only sweep across Store Reviews (Chrome + Firefox, or mock fallback) and Ops/Telemetry signals.",
   schema: j.object({
-    includeDetails: j.boolean().describe("Set true to include sample review and commit lines."),
+    includeDetails: j.boolean().describe("Set true to include sample review rows."),
   }),
   hints: { readOnlyHint: true },
   execute: async ({ includeDetails }) => {
-    const [chromeReviews, amoReviews, ghSignals, phSignals, snap] = await Promise.all([
+    const [chromeReviews, amoReviews, ghSignals, phSignals] = await Promise.all([
       fetchChromeStoreReviews(process.env),
       fetchAmoReviews(process.env),
       fetchGitHubOpsSignals(process.env),
       fetchPostHogSignals(process.env),
-      fetchGitHubReleaseSnapshot(process.env),
     ]);
-    const release = recommendRelease(snap.currentVersion, snap.latestTag, snap.commits);
 
     return {
       storeReviews: {
@@ -356,55 +276,6 @@ worker.tool("runFactorySweep", {
         githubCount: ghSignals.length,
         posthogCount: phSignals.length,
       },
-      releaseRecommendation: {
-        currentVersion: release.currentVersion,
-        latestTag: release.latestTag,
-        recommendedBump: release.recommendedBump,
-        recommendedVersion: release.recommendedVersion,
-        targets: release.targets,
-        reasons: includeDetails ? release.reasons : release.reasons.slice(0, 3),
-      },
-    };
-  },
-});
-
-worker.tool("analyzeReleaseCandidate", {
-  title: "Analyze Release Candidate (Major / Minor / Patch)",
-  description:
-    "Evaluates commits since the latest v*.*.* tag, recommends major/minor/patch with concrete target versions, and optionally dispatches GitHub's release-prep.yml workflow.",
-  schema: j.object({
-    dispatchWorkflow: j
-      .boolean()
-      .describe("Only true when maintainer wants to trigger GitHub release-prep.yml."),
-    bumpOverride: j
-      .enum("auto-recommended", "patch", "minor", "major")
-      .describe("Use auto-recommended unless overriding the SemVer choice."),
-  }),
-  execute: async ({ dispatchWorkflow, bumpOverride }) => {
-    const snap = await fetchGitHubReleaseSnapshot(process.env);
-    const rec = recommendRelease(snap.currentVersion, snap.latestTag, snap.commits);
-    const chosen: BumpType =
-      bumpOverride === "auto-recommended" ? rec.recommendedBump : bumpOverride;
-
-    let dispatchResult: { ok: boolean; status: number; message: string } | null = null;
-    if (dispatchWorkflow) {
-      dispatchResult = await triggerGitHubWorkflow(
-        "release-prep.yml",
-        { bump: bumpOverride },
-        process.env,
-      );
-    }
-
-    return {
-      currentVersion: rec.currentVersion,
-      latestTag: rec.latestTag,
-      recommendedBump: rec.recommendedBump,
-      recommendedVersion: rec.recommendedVersion,
-      selectedBump: chosen,
-      selectedTargetVersion: rec.targets[chosen],
-      allExamples: rec.targets,
-      reasons: rec.reasons,
-      workflowDispatch: dispatchResult,
     };
   },
 });

@@ -1,5 +1,4 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { parseSemver, type CommitInput } from "./semver.ts";
 
 export const DEFAULT_GITHUB_REPO = "SandeepBaskaran/design-mode";
 
@@ -37,55 +36,6 @@ function ghHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
     headers.authorization = `Bearer ${env.GITHUB_TOKEN}`;
   }
   return headers;
-}
-
-export async function fetchGitHubReleaseSnapshot(env: NodeJS.ProcessEnv): Promise<{
-  currentVersion: string;
-  latestTag: string;
-  commits: CommitInput[];
-}> {
-  const repo = env.GITHUB_REPO || DEFAULT_GITHUB_REPO;
-  const headers = ghHeaders(env);
-
-  const pkgRes = await fetch(
-    `https://raw.githubusercontent.com/${repo}/main/package.json`,
-    { headers },
-  );
-  if (!pkgRes.ok) {
-    throw new Error(`Failed to fetch root package.json (${pkgRes.status})`);
-  }
-  const pkg = (await pkgRes.json()) as { version: string };
-
-  const tagsRes = await fetch(
-    `https://api.github.com/repos/${repo}/tags?per_page=30`,
-    { headers },
-  );
-  if (!tagsRes.ok) {
-    throw new Error(`Failed to fetch repo tags (${tagsRes.status})`);
-  }
-  const tags = (await tagsRes.json()) as Array<{ name: string }>;
-  const semverTags = tags.filter((t) => parseSemver(t.name) !== null);
-  const latestTag = semverTags[0]?.name || `v${pkg.version}`;
-
-  const compareRes = await fetch(
-    `https://api.github.com/repos/${repo}/compare/${encodeURIComponent(latestTag)}...main`,
-    { headers },
-  );
-  if (!compareRes.ok) {
-    return { currentVersion: pkg.version, latestTag, commits: [] };
-  }
-  const compare = (await compareRes.json()) as {
-    commits?: Array<{ sha: string; commit: { message: string } }>;
-  };
-
-  return {
-    currentVersion: pkg.version,
-    latestTag,
-    commits: (compare.commits ?? []).map((c) => ({
-      sha: c.sha,
-      message: c.commit.message,
-    })),
-  };
 }
 
 export async function fetchGitHubOpsSignals(
@@ -160,41 +110,4 @@ export async function fetchGitHubOpsSignals(
   }
 
   return signals;
-}
-
-export async function triggerGitHubWorkflow(
-  workflowFile: string,
-  inputs: Record<string, string>,
-  env: NodeJS.ProcessEnv,
-): Promise<{ ok: boolean; status: number; message: string }> {
-  const token = env.GITHUB_TOKEN;
-  if (!token) {
-    return {
-      ok: false,
-      status: 400,
-      message: "Missing GITHUB_TOKEN in Notion Worker env (`ntn workers env set`).",
-    };
-  }
-  const repo = env.GITHUB_REPO || DEFAULT_GITHUB_REPO;
-  const endpoint = `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflowFile)}/dispatches`;
-  const res = await fetch(endpoint, {
-    method: "POST",
-    headers: ghHeaders(env),
-    body: JSON.stringify({ ref: "main", inputs }),
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    return {
-      ok: false,
-      status: res.status,
-      message: `Workflow dispatch failed (${res.status}): ${text.slice(0, 200)}`,
-    };
-  }
-
-  return {
-    ok: true,
-    status: res.status,
-    message: `Dispatched ${workflowFile} on ${repo}@main.`,
-  };
 }
