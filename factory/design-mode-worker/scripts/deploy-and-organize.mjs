@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Deploys the single `design-mode` Notion Worker, automatically moves the
- * 3 managed databases (Store Reviews, Ops & Telemetry, Release Train) under
+ * 2 managed databases (Store Reviews, Ops & Telemetry) under
  * the Design Mode Notion project page, and triggers an initial sync.
  */
 
@@ -13,7 +13,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const MANAGED_DB_TITLES = [
   "Store Reviews",
   "Ops & Telemetry",
-  "Release Train",
 ];
 
 const workerRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -185,7 +184,7 @@ function moveManagedDatabases(parentPageId, deployedDataSourceIds = []) {
 }
 
 function triggerInitialSyncs() {
-  for (const syncKey of ["storeReviewsSync", "opsTelemetrySync", "releaseTrainSync"]) {
+  for (const syncKey of ["storeReviewsSync", "opsTelemetrySync"]) {
     try {
       runNtn(["workers", "sync", "trigger", syncKey], { stdio: "inherit" });
     } catch (err) {

@@ -61,7 +61,6 @@ Project-level instructions for contributors and AI coding agents working on Desi
 ## Software factory & triage workflows
 
 - **Vendor-neutral specs (`.factory/`):** Read [.factory/README.md](.factory/README.md) and [.factory/playbooks.md](.factory/playbooks.md) before changing release automation, store-review logic, or agent triage behavior. Store review integrations across Chrome Web Store and Firefox AMO are strictly **Read + Draft Only** (never commit store-write tokens or add reply-posting endpoints).
-- **Release prep (`.github/workflows/release-prep.yml` & `scripts/release-prep.mjs`):** Evaluates commits since the latest `v*` tag to recommend `patch`, `minor`, or `major` bumps without auto-tagging or auto-merging.
 - **Human-gated issue dispatch (`.github/workflows/agent-fix.yml`):** Applying `agent:fix` (restricted to `admin`/`maintain`/`write` collaborators) verifies baseline extension typecheck and posts a `fix/issue-<number>` implementation starter comment.
 - **Public vs. maintainer compartmentalization:** Keep personal Notion workspace/database IDs, emails, and deployment secrets strictly out of git, commit messages, and PRs. `factory/design-mode-worker/workers.json` and `.env*` are gitignored; maintainer runtime state stays in private Notion / environment configs while public PRs only require standard `npm run verify` CI checks.
 
