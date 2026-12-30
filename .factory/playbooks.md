@@ -12,7 +12,7 @@ Versions are bumped intentionally by the maintainer rather than automated on com
 - **Chrome Web Store**: Ingest via CWS API v2 `:fetchReviews` when `CWS_PUBLISHER_ID` + OAuth creds are configured; otherwise emit deterministic `Mock Seed` examples marked `Source = Mock Seed`.
 - **Firefox AMO**: Ingest via public `GET https://addons.mozilla.org/api/v5/ratings/rating/`.
 - **Copy-Paste / Manual Paste Only**: Notion Worker never posts developer replies to either store. Draft concise replies in Notion, then copy-paste manually (or check `Approved` and have your signed-in browser assistant paste via Aside and mark `Posted`).
-- **Reply Tone**: Under 350 characters, acknowledge the specific UX/bug point, never leak internal secrets or unreleased promises, include exact next step or doc URL when helpful.
+- **Reply Tone**: Under 350 characters, always write in first-person singular (`I`/`my`, never `we`/`our` — solo-maintained repo), acknowledge the specific UX/bug point, never leak internal secrets or unreleased promises, and include the exact next step or doc URL when helpful. (Apply the same `I`/`my` voice to all GitHub issue, discussion, and PR replies.)
 
 ## 3. Triage & Fix Dispatch (`Ops & Telemetry` DB)
 
