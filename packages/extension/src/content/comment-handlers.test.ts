@@ -232,3 +232,21 @@ it('every direct payload/comment read promise chain handles rejection', () => {
   visit(ast);
   assert.deepEqual(missing, []);
 });
+
+it('CLOUD_MARK_COMMENT_RESOLVED reports comment_not_found and extension_storage_error subcodes', async () => {
+  const f = fixture();
+  f.context.setCommentResolved = async () => null;
+  await f.cloud({ type: 'CLOUD_MARK_COMMENT_RESOLVED', requestId: 'missing-c', payload: { commentId: 'c404' } });
+  assert.deepEqual(f.relays[0], {
+    id: 'missing-c',
+    ok: false,
+    errorCode: 'comment_not_found',
+    error: 'No comment found with id c404',
+  });
+
+  f.context.setCommentResolved = async () => { throw new Error('disk full'); };
+  await f.cloud({ type: 'CLOUD_MARK_COMMENT_RESOLVED', requestId: 'err-c', payload: { commentId: 'c500' } });
+  assert.equal(f.relays[1].ok, false);
+  assert.equal(f.relays[1].errorCode, 'extension_storage_error');
+  assert.match(f.relays[1].error, /disk full/);
+});

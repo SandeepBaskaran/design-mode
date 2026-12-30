@@ -27,6 +27,7 @@ export const ACTIVE_POLL_MS = 50;
 export const RESPONSE_POLL_MS = 50;
 
 export function inboundKey(tenantId: string): string { return `inbound:${tenantId}`; }
+export function ackKey(tenantId: string, requestId: string): string { return `ack:${tenantId}:${requestId}`; }
 export function responseKey(tenantId: string, requestId: string): string { return `resp:${tenantId}:${requestId}`; }
 export function snapshotKey(tenantId: string): string { return `snapshot:${tenantId}`; }
 export function clientInfoKey(tenantId: string, sessionId: string): string {
@@ -59,6 +60,11 @@ export async function publishInbound(tenantId: string, msg: RelayMessage): Promi
     .rPush(key, JSON.stringify(msg))
     .expire(key, STREAM_TTL_S)
     .exec();
+}
+
+export async function publishAck(tenantId: string, requestId: string): Promise<void> {
+  const c = await kv();
+  await c.set(ackKey(tenantId, requestId), '1', { EX: STREAM_TTL_S });
 }
 
 export async function publishResponse(tenantId: string, requestId: string, msg: RelayMessage): Promise<void> {
@@ -105,17 +111,48 @@ export async function* readInbound(opts: {
   }
 }
 
-export async function awaitResponse(tenantId: string, requestId: string, timeoutMs: number): Promise<RelayMessage> {
+export class RelayAckTimeoutError extends Error {
+  constructor(message = 'Extension did not acknowledge relay request in time.') {
+    super(message);
+    this.name = 'RelayAckTimeoutError';
+  }
+}
+
+export async function awaitResponse(
+  tenantId: string,
+  requestId: string,
+  timeoutMs: number,
+  opts?: { ackTimeoutMs?: number },
+): Promise<RelayMessage> {
   const c = await kv();
   const key = responseKey(tenantId, requestId);
-  const deadline = Date.now() + timeoutMs;
+  const aKey = ackKey(tenantId, requestId);
+  const started = Date.now();
+  const deadline = started + timeoutMs;
+  const ackDeadline = opts?.ackTimeoutMs && opts.ackTimeoutMs > 0
+    ? Math.min(deadline, started + opts.ackTimeoutMs)
+    : null;
+  let acked = false;
   while (Date.now() < deadline) {
     const raw = await c.get(key);
     if (typeof raw === 'string') {
       try { await c.del(key); } catch { /* non-fatal */ }
+      if (acked) {
+        try { await c.del(aKey); } catch { /* non-fatal */ }
+      }
       try { return JSON.parse(raw) as RelayMessage; } catch { return { type: 'invalid' }; }
     }
-    await new Promise(r => setTimeout(r, Math.min(RESPONSE_POLL_MS, Math.max(10, deadline - Date.now()))));
+    if (ackDeadline !== null && !acked) {
+      const ackRaw = await c.get(aKey);
+      if (typeof ackRaw === 'string') {
+        acked = true;
+        try { await c.del(aKey); } catch { /* non-fatal */ }
+      } else if (Date.now() >= ackDeadline) {
+        throw new RelayAckTimeoutError();
+      }
+    }
+    const nextCap = !acked && ackDeadline !== null ? Math.min(deadline, ackDeadline) : deadline;
+    await new Promise(r => setTimeout(r, Math.min(RESPONSE_POLL_MS, Math.max(10, nextCap - Date.now()))));
   }
   throw new Error('Timed out waiting for extension response.');
 }

@@ -8,7 +8,7 @@ import { getElementById, generateSelector, describeElement, getComputedStyleSubs
 import { authoredTokenValueFor, bumpStyleGen } from './token-engine';
 import { DEFAULT_WS_PORT, DATA_ATTR, classifyBreakpoint, type Breakpoint } from '../shared';
 import { BUILTIN_KEYFRAMES } from './keyframes-library';
-import { captureElementScreenshot, captureViewportScreenshotClean, captureRegionScreenshot } from './screenshots';
+import { captureElementScreenshot, captureElementScreenshotWithStatus, captureViewportScreenshotCleanWithStatus, captureRegionScreenshotWithStatus } from './screenshots';
 import { loadComments } from './comments';
 import { canEditRoute } from './route-edit-guard';
 import { RouteSessionStore, routeIdentity, groupSiteChanges, SITE_CLEAR_PREFIX, type RouteGroup, type RouteWriteOwnership } from './route-storage';
@@ -1977,7 +1977,7 @@ async function runCloudStream() {
     armIdleTimer(cloudStreamConnected ? 5_000 : 60_000);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
-      const resp = await fetch(`${baseUrl}/api/extension/stream`, {
+      const resp = await fetch(`${baseUrl}/api/extension/stream?ack=1`, {
         method: 'GET',
         headers: { 'Authorization': `Bearer ${token}`, 'Accept': 'text/event-stream' },
         signal: attempt.signal,
@@ -2040,7 +2040,13 @@ async function runCloudStream() {
 
 function handleSseFrame(frame: { event: string; data: string }) {
   if (frame.event === 'relay' && frame.data) {
-    try { dispatchIncoming(JSON.parse(frame.data)); } catch {}
+    try {
+      const msg = JSON.parse(frame.data);
+      if (msg?.requestId && msg?.type !== 'AGENT_PRESENCE' && msg?.type !== 'HELLO') {
+        transportSend({ type: 'RELAY_ACK', responseTo: msg.requestId });
+      }
+      dispatchIncoming(msg);
+    } catch {}
   }
 }
 
@@ -2112,18 +2118,30 @@ async function handleScreenshotRequest(
         error = `Comment "${payload.commentId}" not found`;
         errorCode = 'comment_not_found';
       } else if (comment.region) {
-        dataUrl = await captureRegionScreenshot(comment.region);
-        if (!dataUrl) { error = 'Region is off-screen — scroll it into view and retry'; errorCode = 'screenshot_capture_failed'; }
+        const res = await captureRegionScreenshotWithStatus(comment.region);
+        dataUrl = res.dataUrl;
+        if (!dataUrl) {
+          error = res.error || 'Region is off-screen — scroll it into view and retry';
+          errorCode = res.errorCode || 'screenshot_capture_failed';
+        }
       } else if (comment.elementId) {
-        dataUrl = await captureElementScreenshot(comment.elementId);
-        if (!dataUrl) { error = `Comment's element "${comment.elementId}" not found`; errorCode = 'selector_not_found'; }
+        const res = await captureElementScreenshotWithStatus(comment.elementId);
+        dataUrl = res.dataUrl;
+        if (!dataUrl) {
+          error = res.error || `Comment's element "${comment.elementId}" not found`;
+          errorCode = res.errorCode || 'selector_not_found';
+        }
       } else {
         error = 'Comment has no region or element to capture';
         errorCode = 'selector_not_found';
       }
     } else if (payload.elementId) {
-      dataUrl = await captureElementScreenshot(payload.elementId);
-      if (!dataUrl) { error = `Element with id "${payload.elementId}" not found`; errorCode = 'selector_not_found'; }
+      const res = await captureElementScreenshotWithStatus(payload.elementId);
+      dataUrl = res.dataUrl;
+      if (!dataUrl) {
+        error = res.error || `Element with id "${payload.elementId}" not found`;
+        errorCode = res.errorCode || 'selector_not_found';
+      }
     } else if (payload.selector) {
       let matches: HTMLElement[] = [];
       try {
@@ -2149,13 +2167,21 @@ async function handleScreenshotRequest(
           const el = matches[0];
           const id = el.getAttribute('data-dm-id') || `ad-hoc-${Date.now()}`;
           if (!el.getAttribute('data-dm-id')) el.setAttribute('data-dm-id', id);
-          dataUrl = await captureElementScreenshot(id);
-          if (!dataUrl) { error = 'Failed to crop element'; errorCode = 'screenshot_capture_failed'; }
+          const res = await captureElementScreenshotWithStatus(id);
+          dataUrl = res.dataUrl;
+          if (!dataUrl) {
+            error = res.error || 'Failed to crop element';
+            errorCode = res.errorCode || 'screenshot_capture_failed';
+          }
         }
       }
     } else {
-      dataUrl = await captureViewportScreenshotClean();
-      if (!dataUrl) { error = 'Failed to capture viewport'; errorCode = 'screenshot_capture_failed'; }
+      const res = await captureViewportScreenshotCleanWithStatus();
+      dataUrl = res.dataUrl;
+      if (!dataUrl) {
+        error = res.error || 'Failed to capture viewport';
+        errorCode = res.errorCode || 'screenshot_capture_failed';
+      }
     }
   } catch (e: any) {
     error = e?.message || 'Capture failed';

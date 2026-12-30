@@ -22,6 +22,8 @@ export const ALLOWED_ERROR_SUBCODES = new Set([
   'screenshot_capture_failed',
   'comment_not_found',
   'invalid_status',
+  'invalid_args',
+  'extension_storage_error',
   'undo_unsafe',
   'no_content_script',
   'page_disconnected',
@@ -46,7 +48,9 @@ export function classifyCloudToolError(opts: {
     const errorType = opts.isOnline ? 'extension_timeout' : 'extension_disconnected';
     return { errorType, errorSubcode: explicitSubcode ?? errorType };
   }
-  if (text.startsWith('Invalid tool arguments')) return { errorType: 'invalid_args' };
+  if (explicitSubcode === 'invalid_args' || text.startsWith('Invalid tool arguments')) {
+    return { errorType: 'invalid_args' };
+  }
   if (text.startsWith('Unknown tool')) return { errorType: 'unknown_tool' };
 
   if (explicitSubcode || text.startsWith('Browser error') || text.startsWith('Screenshot failed')) {

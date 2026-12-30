@@ -36,12 +36,13 @@ import {
   getSessionClientInfo,
   getTenantSnapshot,
   publishInbound,
+  RelayAckTimeoutError,
   saveSessionClientInfo,
   saveTenantSnapshot,
   type SessionClientInfo,
 } from '../lib/store.js';
 import { logEvent } from '../lib/log.js';
-import { bumpPresence, getExtensionPresence } from '../lib/presence.js';
+import { bumpPresence, clearExtensionPresence, getExtensionPresenceState } from '../lib/presence.js';
 import { consumeQuota, consumeBurst, BURST_LIMIT, BURST_WINDOW_S } from '../lib/quota.js';
 import { corsHeaders, preflight, withCors } from '../lib/cors.js';
 import { randomBytes } from 'node:crypto';
@@ -76,8 +77,12 @@ function extractFirstText(result: { content?: unknown[] } | null | undefined): s
 }
 
 const TOOL_TIMEOUT_MS = 12_000;
+const ACK_TIMEOUT_MS = 2_500;
 const OFFLINE_GRACE_MS = 400;
 const PROTOCOL_VERSION = '2024-11-05';
+// Client probes that intentionally test unimplemented optional capabilities
+// should return JSON-RPC -32601 without inflating protocol error dashboards.
+const SILENT_UNSUPPORTED_METHODS = new Set(['server/discover']);
 // Keep in sync with APP_VERSION in packages/shared/src/constants.ts.
 const SERVER_VERSION = '3.4.0';
 const SAFE_SESSION_ID_RE = /^[a-zA-Z0-9._:-]{4,512}$/;
@@ -281,11 +286,16 @@ const TOOLS: ToolDef[] = [
       },
       required: ['commentId'],
     },
-    buildRequest: (args) => ({ type: 'CLOUD_MARK_COMMENT_RESOLVED', payload: { commentId: args.commentId, resolved: args.resolved !== false } }),
+    buildRequest: (args) => {
+      if (typeof args.commentId !== 'string' || !args.commentId.trim()) {
+        throw new Error('commentId from get_changes is required');
+      }
+      return { type: 'CLOUD_MARK_COMMENT_RESOLVED', payload: { commentId: args.commentId, resolved: args.resolved !== false } };
+    },
     toContent: (reply, args) => {
       const text = reply?.ok
         ? `Comment ${args.commentId} marked ${args.resolved === false ? 'open' : 'resolved'}.`
-        : `No comment found with id ${args.commentId}.`;
+        : (typeof reply?.error === 'string' && reply.error ? reply.error : `No comment found with id ${args.commentId}.`);
       return [{ type: 'text', text }];
     },
   },
@@ -327,7 +337,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: 'get_screenshot',
-    description: 'Capture a PNG screenshot of the page. Pass a unique selector or an elementId to crop, a commentId from get_changes to crop to that comment\'s region/element, or omit all for the viewport.',
+    description: 'Capture a PNG screenshot of the inspected browser tab (the inspected tab must be active in its browser window). Pass a unique selector or an elementId to crop, a commentId from get_changes to crop to that comment\'s region/element, or omit all for the viewport.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -423,13 +433,19 @@ async function handleToolCall(tenantId: string, name: string, args: any, metaOut
   catch (error) {
     return { content: [{ type: 'text', text: `Invalid tool arguments: ${error instanceof Error ? error.message : String(error)}` }], isError: true };
   }
-  const isOnline = await getExtensionPresence(tenantId).catch(() => false);
+  const presence = await getExtensionPresenceState(tenantId).catch(() => 'offline' as const);
+  const isOnline = presence !== 'offline';
   const timeoutMs = isOnline ? TOOL_TIMEOUT_MS : OFFLINE_GRACE_MS;
   const relayStarted = Date.now();
   if (metaOut) metaOut.wasExtensionOnline = isOnline;
   await publishInbound(tenantId, { type: built.type, requestId, payload: built.payload });
   try {
-    const reply = await awaitResponse(tenantId, requestId, timeoutMs);
+    const reply = await awaitResponse(
+      tenantId,
+      requestId,
+      timeoutMs,
+      presence === 'online_ack' ? { ackTimeoutMs: ACK_TIMEOUT_MS } : undefined,
+    );
     if (metaOut) metaOut.relayWaitMs = Date.now() - relayStarted;
     const error = reply.payload?.error;
     if (error) {
@@ -443,6 +459,14 @@ async function handleToolCall(tenantId: string, name: string, args: any, metaOut
         isError: true,
       };
     }
+    if (name === 'mark_comment_resolved' && reply.payload?.ok === false) {
+      if (metaOut) {
+        metaOut.relayErrorCode = typeof reply.payload?.errorCode === 'string'
+          ? reply.payload.errorCode
+          : 'comment_not_found';
+      }
+      return { content: tool.toContent(reply.payload, args || {}), isError: true };
+    }
     if (name === 'get_changes' && reply.payload && typeof reply.payload === 'object') {
       await saveTenantSnapshot(tenantId, { changes: reply.payload });
     } else if (name === 'get_session_summary' && reply.payload && typeof reply.payload === 'object') {
@@ -451,10 +475,17 @@ async function handleToolCall(tenantId: string, name: string, args: any, metaOut
       await clearTenantSnapshot(tenantId);
     }
     return { content: tool.toContent(reply.payload, args || {}) };
-  } catch {
+  } catch (err) {
+    const ackTimedOut = err instanceof RelayAckTimeoutError;
+    if (ackTimedOut) {
+      await clearExtensionPresence(tenantId).catch(() => {});
+    }
+    const effectiveOnline = ackTimedOut ? false : isOnline;
     if (metaOut) {
+      metaOut.wasExtensionOnline = effectiveOnline;
       metaOut.relayWaitMs = Date.now() - relayStarted;
       metaOut.timedOut = true;
+      if (ackTimedOut) metaOut.relayErrorCode = 'extension_disconnected';
     }
     if (name === 'get_session_summary') {
       const snapshot = await getTenantSnapshot(tenantId);
@@ -476,7 +507,7 @@ async function handleToolCall(tenantId: string, name: string, args: any, metaOut
         };
         return { content: tool.toContent(cachedPayload, args || {}) };
       }
-      if (!isOnline) {
+      if (!effectiveOnline) {
         const pageUrl = snapshot?.summary?.sessions?.[0]?.pageUrl ?? null;
         return {
           content: tool.toContent({
@@ -495,7 +526,12 @@ async function handleToolCall(tenantId: string, name: string, args: any, metaOut
       }
     }
     return {
-      content: [{ type: 'text', text: 'Browser offline. Open the Design Mode side panel and try again.' }],
+      content: [{
+        type: 'text',
+        text: effectiveOnline
+          ? 'Extension timed out before replying. Keep the inspected browser tab active with the Design Mode side panel open and retry.'
+          : 'Browser offline. Open the Design Mode side panel and try again.',
+      }],
       isError: true,
     };
   }
@@ -737,7 +773,7 @@ async function handle(req: Request): Promise<Response> {
           const quotaErr = {
             content: [{
               type: 'text',
-              text: `Daily limit reached: ${quota.used - 1}/${quota.limit} tool calls used today. Resets at ${resetIso}.`,
+              text: `Daily limit reached: ${quota.used - 1}/${quota.limit} tool calls used today. Resets at ${resetIso}. Do not retry Design Mode tools until the quota resets; tell the user the daily limit is reached.`,
             }],
             isError: true,
           };
@@ -832,12 +868,25 @@ async function handle(req: Request): Promise<Response> {
       case 'ping':
         response = rpcResult(id, {});
         break;
+      case 'resources/list':
+        response = rpcResult(id, { resources: [] });
+        break;
+      case 'resources/templates/list':
+        response = rpcResult(id, { resourceTemplates: [] });
+        break;
+      case 'prompts/list':
+        response = rpcResult(id, { prompts: [] });
+        break;
       case 'notifications/initialized':
         // No reply expected for notifications.
         logEvent('mcp.notification', { tenantId: row.tenantId, type: method });
         return new Response(null, { status: 204, headers: corsHeaders() });
       default:
-        if (posthog) {
+        if (typeof method === 'string' && method.startsWith('notifications/')) {
+          logEvent('mcp.notification', { tenantId: row.tenantId, type: sanitizeRpcMethod(method) });
+          return new Response(null, { status: 204, headers: corsHeaders() });
+        }
+        if (posthog && !(typeof method === 'string' && SILENT_UNSUPPORTED_METHODS.has(method))) {
           captureProtocolError({
             errorCode: 'rpc_method_not_found',
             httpStatus: 200,
@@ -865,7 +914,8 @@ export const POST = handle;
 export async function OPTIONS() { return preflight(); }
 
 export async function GET(req?: Request) {
-  if (posthog) {
+  const isSseProbe = (req?.headers?.get('accept') || '').toLowerCase().includes('text/event-stream');
+  if (posthog && !isSseProbe) {
     captureProtocolError({
       errorCode: 'http_method_not_allowed',
       httpStatus: 405,

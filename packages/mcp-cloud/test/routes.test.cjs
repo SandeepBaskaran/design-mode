@@ -295,3 +295,88 @@ test('api/mcp records rate_limited and quota_exceeded errors with inferred inten
     else process.env.POSTHOG_PROJECT_TOKEN = prevToken;
   }
 });
+
+test('api/mcp sets default daily quota to 100, quiets MCP spec probes, and maps mark_comment_resolved errors cleanly', async () => {
+  const prevToken = process.env.POSTHOG_PROJECT_TOKEN;
+  const prevQuota = process.env.DM_DAILY_QUOTA;
+  const prevFetch = globalThis.fetch;
+  delete process.env.DM_DAILY_QUOTA;
+  process.env.POSTHOG_PROJECT_TOKEN = 'phc_test_probes_token_123';
+  const capturedBatches = [];
+  globalThis.fetch = createPosthogFetchStub(capturedBatches);
+
+  try {
+    const f = loadMcpCloud();
+    const quota = f.load('lib/quota.ts');
+    assert.equal(quota.DAILY_TOOL_CALL_LIMIT, 100);
+
+    const auth = f.load('lib/auth.ts');
+    await auth.storeToken('dm_probe_tok', 't_probe');
+    const mcp = f.load('api/mcp.ts');
+    const presence = f.load('lib/presence.ts');
+    const store = f.load('lib/store.ts');
+
+    // Streamable HTTP SSE probe (GET with Accept: text/event-stream) returns 405 without protocol error noise
+    const sseProbe = await mcp.GET(new Request('https://relay.test/api/mcp', {
+      method: 'GET',
+      headers: { accept: 'text/event-stream', 'user-agent': 'codex/1.0' },
+    }));
+    assert.equal(sseProbe.status, 405);
+
+    const postRpc = (body) => mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer dm_probe_tok', 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }));
+
+    // Notifications and standard optional list methods stay quiet and spec-compliant
+    assert.equal((await postRpc({ jsonrpc: '2.0', method: 'notifications/roots/list_changed' })).status, 204);
+    assert.equal((await postRpc({ jsonrpc: '2.0', method: 'notifications/trae/session_stop' })).status, 204);
+    assert.deepEqual((await (await postRpc({ jsonrpc: '2.0', id: 10, method: 'resources/list' })).json()).result, { resources: [] });
+    assert.deepEqual((await (await postRpc({ jsonrpc: '2.0', id: 11, method: 'resources/templates/list' })).json()).result, { resourceTemplates: [] });
+    assert.deepEqual((await (await postRpc({ jsonrpc: '2.0', id: 12, method: 'prompts/list' })).json()).result, { prompts: [] });
+    assert.equal((await (await postRpc({ jsonrpc: '2.0', id: 13, method: 'server/discover' })).json()).error.code, -32601);
+
+    // Empty commentId rejected locally as invalid_args
+    const emptyComment = await (await postRpc({
+      jsonrpc: '2.0',
+      id: 14,
+      method: 'tools/call',
+      params: { name: 'mark_comment_resolved', arguments: { commentId: '   ' } },
+    })).json();
+    assert.equal(emptyComment.result.isError, true);
+
+    // Missing comment reply (`{ ok: false }` from older/newer extension) maps to comment_not_found
+    await presence.touchExtensionPresence('t_probe', 40);
+    const pendingResolve = postRpc({
+      jsonrpc: '2.0',
+      id: 15,
+      method: 'tools/call',
+      params: { name: 'mark_comment_resolved', arguments: { commentId: 'c_missing' } },
+    });
+    for (let i = 0; i < 200 && !f.inbound.some(m => m.message?.requestId); i++) {
+      await new Promise(r => setTimeout(r, 5));
+    }
+    const reqMsg = f.inbound.find(m => m.message?.requestId).message;
+    await store.publishResponse('t_probe', reqMsg.requestId, {
+      type: 'RELAY_RESPONSE',
+      responseTo: reqMsg.requestId,
+      payload: { ok: false, errorCode: 'comment_not_found', error: 'No comment found with id c_missing' },
+    });
+    const resolvedRes = await (await pendingResolve).json();
+    assert.equal(resolvedRes.result.isError, true);
+    assert.match(resolvedRes.result.content[0].text, /No comment found/);
+
+    const events = capturedBatches.flatMap(b => Array.isArray(b.batch) ? b.batch : [b]);
+    assert.equal(events.some(e => e.event === 'dm_mcp_protocol_error'), false);
+    const notFoundEv = events.find(e => e.event === '$mcp_tool_call' && e.properties?.$mcp_error_subcode === 'comment_not_found');
+    assert.ok(notFoundEv);
+    assert.equal(notFoundEv.properties.$mcp_error_type, 'browser_error');
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.POSTHOG_PROJECT_TOKEN;
+    else process.env.POSTHOG_PROJECT_TOKEN = prevToken;
+    if (prevQuota === undefined) delete process.env.DM_DAILY_QUOTA;
+    else process.env.DM_DAILY_QUOTA = prevQuota;
+  }
+});

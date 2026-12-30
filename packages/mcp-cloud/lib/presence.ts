@@ -32,12 +32,36 @@ export async function getPresence(tenantId: string): Promise<boolean> {
   return (await client.exists(key(tenantId))) === 1;
 }
 
+export type ExtensionPresenceState = 'offline' | 'online' | 'online_ack';
+
 // Track whether an extension SSE stream is currently open for this tenant
 // so /api/mcp can fast-fail (or serve cached snapshots) when offline instead
 // of polling Redis for the full 12-second tool timeout.
-export async function touchExtensionPresence(tenantId: string, ttlSeconds = EXT_TTL_S): Promise<void> {
+// Value `'ack'` indicates an extension that sends RELAY_ACK on receipt.
+export async function touchExtensionPresence(
+  tenantId: string,
+  ttlSeconds = EXT_TTL_S,
+  opts?: { ackCapable?: boolean },
+): Promise<void> {
   const client = await kv();
-  await client.set(extKey(tenantId), '1', { EX: ttlSeconds });
+  const k = extKey(tenantId);
+  let value = '1';
+  if (opts?.ackCapable === true) {
+    value = 'ack';
+  } else if (opts?.ackCapable === undefined) {
+    try {
+      if ((await client.get(k)) === 'ack') value = 'ack';
+    } catch { /* default to '1' */ }
+  }
+  await client.set(k, value, { EX: ttlSeconds });
+}
+
+export async function getExtensionPresenceState(tenantId: string): Promise<ExtensionPresenceState> {
+  const client = await kv();
+  const raw = await client.get(extKey(tenantId));
+  if (raw === 'ack') return 'online_ack';
+  if (raw) return 'online';
+  return 'offline';
 }
 
 export async function getExtensionPresence(tenantId: string): Promise<boolean> {
