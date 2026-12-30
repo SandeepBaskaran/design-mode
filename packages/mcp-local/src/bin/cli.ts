@@ -12,8 +12,19 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { PostHog } from '@posthog/mcp';
 import { createLocalPostHog } from '../analytics.js';
 import { createMcpServer } from '../mcp-server.js';
+import type { ToolDispatch } from '../tools.js';
 import { isExtensionConnected } from '../websocket-server.js';
 import { claimOrAttach, createResilientToolDispatch, probeOwnerHealth, type LocalBridge } from '../owner-bridge.js';
+import { MCP_HTTP_PATH } from '../streamable-http.js';
+import {
+  lifecycleHelp,
+  mainHelp,
+  parseLifecycleArgs,
+  runStartCommand,
+  runStatusCommand,
+  runStopCommand,
+  serverEndpointUrls,
+} from '../server-cli.js';
 import { runCliCommand } from '../setup.js';
 import { createProcessShutdown, watchStdinEof } from '../stdio-lifecycle.js';
 
@@ -37,7 +48,7 @@ const { shutdown, isShuttingDown } = createProcessShutdown({
   exit: (code) => process.exit(code),
 });
 
-function installServerLifecycle() {
+function installServerLifecycle(watchStdio: boolean) {
   process.on('SIGINT', () => {
     log('\n\ud83d\uded1 Shutting down Design Mode MCP...');
     void shutdown(0);
@@ -45,26 +56,50 @@ function installServerLifecycle() {
   process.on('SIGTERM', () => {
     void shutdown(0);
   });
-  watchStdinEof(process.stdin, () => void shutdown(0));
+  if (watchStdio) {
+    watchStdinEof(process.stdin, () => void shutdown(0));
+  }
 }
 
-async function boot() {
-  const port = parseInt(process.env.DM_PORT || String(DEFAULT_WS_PORT), 10);
+async function boot(mode: 'stdio' | 'http', portOverride?: number) {
+  const port = portOverride ?? parseInt(process.env.DM_PORT || String(DEFAULT_WS_PORT), 10);
 
   log('');
   log(`\ud83d\ude80 Starting ${bold('Design Mode MCP')} v${VERSION}...`);
   log('');
 
+  activePosthog = createLocalPostHog();
+  const bridgeDispatch: ToolDispatch = async (name, args, extra) => currentDispatch(name, args, extra);
+  let currentDispatch: ToolDispatch = async () => ({
+    content: [{ type: 'text', text: 'Bridge not ready yet' }],
+    isError: true,
+  });
+  const bridgeOptions = {
+    createMcpServer: () => createMcpServer(bridgeDispatch, {
+      posthog: activePosthog,
+      logger: (message) => log('[PostHog]', message),
+    }),
+    onShutdownRequested: () => void shutdown(0),
+  };
+
   let claim: LocalBridge;
   try {
-    claim = await claimOrAttach(port);
+    claim = await claimOrAttach(port, bridgeOptions);
     activeBridge = claim;
     if (isShuttingDown()) {
       await shutdown(0);
       return;
     }
+    if (mode === 'http' && claim.role !== 'owner') {
+      await claim.close();
+      log(`  ${red('\u2717')} A Design Mode owner is already running on port ${port} (pid ${claim.pid}).`);
+      log(`  ${yellow('\u21b3')} Stop it with ${cyan(`design-mode-mcp stop --port ${port}`)} or pass ${cyan('--port <free-port>')}.`);
+      await shutdown(1);
+      return;
+    }
     if (claim.role === 'owner') {
       log(`  ${green('\u2713')} WebSocket server listening on ${cyan(`ws://localhost:${port}`)}`);
+      log(`  ${green('\u2713')} Streamable HTTP MCP ready at ${cyan(`http://127.0.0.1:${port}${MCP_HTTP_PATH}`)}`);
     } else {
       log(`  ${green('\u2713')} Attached to existing Design Mode owner on ${cyan(`localhost:${port}`)} (pid ${claim.pid})`);
       log(`  ${dim('MCP tools proxy to the owner. The owner keeps the extension WebSocket.')}`);
@@ -75,19 +110,34 @@ async function boot() {
       log(`  ${yellow('\u21b3')} Design Mode will not kill the process on that port`);
       log(`  ${yellow('\u21b3')} Stop that process yourself, or use a different port: ${cyan(`DM_PORT=9961 npx -y @designmode-app/mcp-local`)}`);
     }
-    process.exit(1);
+    await shutdown(1);
+    return;
   }
 
   try {
-    const dispatch = createResilientToolDispatch(port, claim, (nextClaim) => {
+    currentDispatch = createResilientToolDispatch(port, claim, (nextClaim) => {
       claim = nextClaim;
       activeBridge = nextClaim;
       if (claim.role === 'owner') {
         log(`  ${green('✓')} Previous owner closed; this client now owns ${cyan(`localhost:${port}`)}`);
       }
-    });
-    activePosthog = createLocalPostHog();
-    const mcpServer = createMcpServer(dispatch, {
+    }, bridgeOptions);
+
+    if (mode === 'http') {
+      const { mcpUrl, wsUrl } = serverEndpointUrls(port);
+      log('');
+      log(`==================================================`);
+      log(`${green('\u2705')} ${bold('DESIGN MODE SHARED MCP SERVER READY')}`);
+      log(`==================================================`);
+      log('');
+      log(`  Streamable HTTP: ${cyan(mcpUrl)}`);
+      log(`  Extension WS:    ${cyan(wsUrl)}`);
+      log('');
+      log(`Press ${bold('CTRL+C')} to stop.`);
+      return;
+    }
+
+    const mcpServer = createMcpServer(currentDispatch, {
       posthog: activePosthog,
       logger: (message) => log('[PostHog]', message),
     });
@@ -162,16 +212,37 @@ async function boot() {
   }
 }
 
-const command = process.argv[2];
-if (command === 'setup' || command === 'doctor') {
-  runCliCommand(process.argv.slice(2)).then(
-    (code: number) => process.exit(code),
-    (err: unknown) => {
-      log(`  ${red('\u2717')} ${err instanceof Error ? err.message : err}`);
-      process.exit(1);
-    },
-  );
+const argv = process.argv.slice(2);
+const command = argv[0];
+const exitOnError = (err: unknown) => {
+  log(`  ${red('\u2717')} ${err instanceof Error ? err.message : err}`);
+  process.exit(1);
+};
+
+if (command === '--help' || command === '-h' || command === 'help') {
+  log(mainHelp());
+  process.exit(0);
+} else if (command === 'setup' || command === 'doctor') {
+  runCliCommand(argv).then((code: number) => process.exit(code), exitOnError);
+} else if (command === 'start' || command === 'status' || command === 'stop') {
+  const opts = parseLifecycleArgs(argv.slice(1));
+  const run = command === 'start'
+    ? runStartCommand(opts, { scriptPath: process.argv[1] })
+    : command === 'status'
+      ? runStatusCommand(opts)
+      : runStopCommand(opts);
+  run.then((code) => process.exit(code), exitOnError);
+} else if (command === 'serve' || argv.includes('--http')) {
+  const rest = command === 'serve' ? argv.slice(1) : argv.filter((a) => a !== '--http');
+  const opts = parseLifecycleArgs(rest);
+  if (opts.help) {
+    log(lifecycleHelp('serve'));
+    process.exit(0);
+  }
+  installServerLifecycle(false);
+  void boot('http', opts.port);
 } else {
-  installServerLifecycle();
-  boot();
+  const opts = parseLifecycleArgs(argv);
+  installServerLifecycle(true);
+  void boot('stdio', opts.port);
 }

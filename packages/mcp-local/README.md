@@ -50,9 +50,29 @@ args = ["-y", "@designmode-app/mcp-local"]
 }
 ```
 
+### Shared Streamable HTTP server (global CLI)
+
+Instead of spawning a separate `npx` stdio process per editor or agent session, install once globally and run a single persistent local server over Streamable HTTP (`http://127.0.0.1:9960/mcp`):
+
+```bash
+npm install -g @designmode-app/mcp-local
+
+design-mode-mcp start          # start in background (or `design-mode-mcp serve` for foreground)
+design-mode-mcp status         # check PID, extension status, and active HTTP sessions
+design-mode-mcp stop           # stop the running server
+```
+
+Each connected HTTP client gets its own `Mcp-Session-Id` transport session so disconnecting one agent does not disrupt others, while existing `stdio` configs remain 100% supported. Point HTTP-capable clients to `http://127.0.0.1:9960/mcp` (or generate configs with `--http`):
+
+```bash
+design-mode-mcp setup --project . --agent claude-code --http --apply --yes
+```
+
 ### Subcommands
 
-- `design-mode-mcp setup --project <dir> --agent <claude-code|cursor|codex|opencode|all>` — preview or write project-local MCP configuration and `/design-mode` workflow files (dry-run by default; add `--npx` for `npx -y @designmode-app/mcp-local` entries instead of the local executable path, and `--apply --yes` to write).
+- `design-mode-mcp serve [--port 9960]` (or `--http`) — run the shared Streamable HTTP + WebSocket bridge in the foreground.
+- `design-mode-mcp start | status | stop [--port 9960] [--json]` — manage a detached background Local MCP server.
+- `design-mode-mcp setup --project <dir> --agent <claude-code|cursor|codex|opencode|all>` — preview or write project-local MCP configuration and `/design-mode` workflow files (add `--http` for Streamable HTTP `http://127.0.0.1:<port>/mcp`, `--npx` for `npx -y @designmode-app/mcp-local` stdio entries, and `--apply --yes` to write).
 - `design-mode-mcp doctor [--port 9960]` — verify the CLI binary and localhost owner / browser extension health.
 
 ### Environment variables
