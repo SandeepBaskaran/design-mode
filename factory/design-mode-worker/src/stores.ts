@@ -58,18 +58,18 @@ export function draftRecommendedReply(
   }
 
   if (theme === "MCP / Agent") {
-    return `Hi ${firstName}, thanks for trying Design Mode with coding agents! We've shipped single-prompt Copy-as-Prompt fallback and local/Cloud MCP improvements recently. Please share details or agent logs at github.com/SandeepBaskaran/design-mode so we can fix any gap.`;
+    return `Hi ${firstName}, thanks for trying Design Mode with coding agents! I've shipped single-prompt Copy-as-Prompt fallback and local/Cloud MCP improvements recently. Please share details or agent logs at github.com/SandeepBaskaran/design-mode so I can fix any gap.`;
   }
 
   if (theme === "Bug") {
-    return `Thanks for flagging this, ${firstName}. Sorry you hit trouble${shortNote ? ` ("${shortNote.replace(/"/g, "'")}...")` : ""}. Could you open a quick note with browser version & URL type at github.com/SandeepBaskaran/design-mode/issues so we can patch it fast?`;
+    return `Thanks for flagging this, ${firstName}. Sorry you hit trouble${shortNote ? ` ("${shortNote.replace(/"/g, "'")}...")` : ""}. Could you open a quick note with browser version & URL type at github.com/SandeepBaskaran/design-mode/issues so I can patch it fast?`;
   }
 
   if (theme === "Feature Request") {
-    return `Appreciate the suggestion, ${firstName}! Tracking improvements in the open — please upvote or add specifics at github.com/SandeepBaskaran/design-mode/issues so we can prioritize it for ${platform}.`;
+    return `Appreciate the suggestion, ${firstName}! Tracking improvements in the open — please upvote or add specifics at github.com/SandeepBaskaran/design-mode/issues so I can prioritize it for ${platform}.`;
   }
 
-  return `Hi ${firstName}, thanks for the honest UX feedback! We're actively making shortcuts, inspection toggles, and exports easier to discover. Check the latest release notes or share what felt unclear at github.com/SandeepBaskaran/design-mode.`;
+  return `Hi ${firstName}, thanks for the honest UX feedback! I'm actively making shortcuts, inspection toggles, and exports easier to discover. Check the latest release notes or share what felt unclear at github.com/SandeepBaskaran/design-mode.`;
 }
 
 function getMockReviews(cwsItemId: string, amoSlug: string): NormalizedStoreReview[] {
