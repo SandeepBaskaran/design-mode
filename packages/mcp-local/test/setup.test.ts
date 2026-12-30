@@ -379,4 +379,35 @@ describe('mcp-local guided setup', { concurrency: false, timeout: 15_000 }, () =
       fs.rmSync(isolated, { recursive: true, force: true });
     }
   });
+
+  test('setup --http writes Streamable HTTP URL configs for Claude Code, Codex, and OpenCode', async () => {
+    const isolated = tmpDir();
+    try {
+      const result = await runSetup(
+        parseSetupArgs(
+          ['--project', isolated, '--agent', 'claude-code', '--agent', 'codex', '--agent', 'opencode', '--http', '--port', '9977', '--apply', '--yes'],
+          { cwd: isolated, execPath: nodePath, homeDir: home },
+        ),
+        { log() {} },
+      );
+      assert.equal(result.applied, true);
+
+      const claudeMcp = JSON.parse(fs.readFileSync(path.join(isolated, '.mcp.json'), 'utf8'));
+      assert.deepEqual(claudeMcp.mcpServers['design-mode'], {
+        url: 'http://127.0.0.1:9977/mcp',
+        type: 'http',
+      });
+
+      const codexToml = fs.readFileSync(path.join(isolated, '.codex/config.toml'), 'utf8');
+      assert.match(codexToml, /\[mcp_servers\.design-mode\]\nurl = "http:\/\/127\.0\.0\.1:9977\/mcp"/);
+
+      const opencodeJson = JSON.parse(fs.readFileSync(path.join(isolated, 'opencode.json'), 'utf8'));
+      assert.deepEqual(opencodeJson.mcp['design-mode'], {
+        type: 'remote',
+        url: 'http://127.0.0.1:9977/mcp',
+      });
+    } finally {
+      fs.rmSync(isolated, { recursive: true, force: true });
+    }
+  });
 });

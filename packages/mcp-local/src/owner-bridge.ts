@@ -1,11 +1,15 @@
 import http from 'node:http';
+import net from 'node:net';
 import { randomBytes } from 'node:crypto';
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { attachWebSocketServer, isExtensionConnected, stopWebSocketServer } from './websocket-server.js';
 import { executeLocalTool, type ToolDispatch, type ToolExtra, type ToolResult } from './tools.js';
+import { createStreamableHttpHandler, MCP_HTTP_PATH, type StreamableHttpHandler } from './streamable-http.js';
 
 export const OWNER_IDENTITY = 'design-mode-mcp';
 export const OWNER_HEALTH_PATH = '/.design-mode/health';
 export const OWNER_TOOLS_PATH = '/.design-mode/tools';
+export const OWNER_SHUTDOWN_PATH = '/.design-mode/shutdown';
 export const OWNER_HEADER = 'x-design-mode-owner';
 export const LOOPBACK_HOST = '127.0.0.1';
 const VERSION = '3.4.0';
@@ -20,6 +24,13 @@ export interface OwnerHealth {
   role: 'owner';
   extensionConnected: boolean;
   webSocketToken: string;
+  mcpPath?: string;
+  httpSessions?: number;
+}
+
+export interface BridgeServerOptions {
+  createMcpServer?: () => McpServer;
+  onShutdownRequested?: () => void;
 }
 
 export interface LocalBridge {
@@ -71,7 +82,13 @@ async function readJson(req: http.IncomingMessage): Promise<any> {
   return JSON.parse(raw);
 }
 
-async function handleOwnerHttp(req: http.IncomingMessage, res: http.ServerResponse, webSocketToken: string) {
+async function handleOwnerHttp(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  webSocketToken: string,
+  httpMcp: StreamableHttpHandler | null,
+  triggerShutdown: () => void,
+) {
   if (!isLoopbackAddress(req.socket.remoteAddress) || !isLoopbackHost(req.headers.host)) {
     sendText(res, 403, 'localhost only');
     return;
@@ -87,8 +104,24 @@ async function handleOwnerHttp(req: http.IncomingMessage, res: http.ServerRespon
       role: 'owner',
       extensionConnected: isExtensionConnected(),
       webSocketToken,
+      ...(httpMcp ? { mcpPath: MCP_HTTP_PATH, httpSessions: httpMcp.sessionCount() } : {}),
     };
     sendJson(res, 200, health);
+    return;
+  }
+
+  if (url.pathname === MCP_HTTP_PATH && httpMcp) {
+    await httpMcp.handleRequest(req, res);
+    return;
+  }
+
+  if (url.pathname === OWNER_SHUTDOWN_PATH && req.method === 'POST') {
+    if (req.headers[OWNER_HEADER] !== OWNER_IDENTITY) {
+      sendText(res, 403, 'owner client required');
+      return;
+    }
+    sendJson(res, 200, { ok: true, pid: process.pid });
+    setImmediate(triggerShutdown);
     return;
   }
 
@@ -162,7 +195,27 @@ export function foreignOccupantError(port: number): Error {
   );
 }
 
-export async function probeOwnerHealth(port: number, timeoutMs = 800): Promise<OwnerHealth | null> {
+function isTcpPortReachable(port: number, timeoutMs = 400): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: LOOPBACK_HOST, port });
+    const done = (reachable: boolean) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(reachable);
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => done(true));
+    socket.once('timeout', () => done(false));
+    socket.once('error', () => done(false));
+  });
+}
+
+export type PortProbe =
+  | { kind: 'empty' }
+  | { kind: 'owner'; health: OwnerHealth }
+  | { kind: 'foreign' };
+
+export async function probePortOccupant(port: number, timeoutMs = 800): Promise<PortProbe> {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
@@ -170,18 +223,51 @@ export async function probeOwnerHealth(port: number, timeoutMs = 800): Promise<O
       signal: ac.signal,
       headers: { accept: 'application/json' },
     });
-    if (!res.ok) return null;
-    const body = await res.json() as Partial<OwnerHealth>;
+    if (!res.ok) return { kind: 'foreign' };
+    const body = await res.json().catch(() => null) as Partial<OwnerHealth> | null;
     if (body?.identity === OWNER_IDENTITY && body.role === 'owner' &&
         typeof body.pid === 'number' && typeof body.webSocketToken === 'string' && body.webSocketToken) {
-      return body as OwnerHealth;
+      return { kind: 'owner', health: body as OwnerHealth };
     }
-    return null;
+    return { kind: 'foreign' };
   } catch {
-    return null;
+    return (await isTcpPortReachable(port, Math.min(timeoutMs, 400))) ? { kind: 'foreign' } : { kind: 'empty' };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function probeOwnerHealth(port: number, timeoutMs = 800): Promise<OwnerHealth | null> {
+  const probe = await probePortOccupant(port, timeoutMs);
+  return probe.kind === 'owner' ? probe.health : null;
+}
+
+export async function requestOwnerShutdown(
+  port: number,
+  timeoutMs = 3_000,
+): Promise<{ stopped: boolean; pid?: number; reason?: 'not_running' | 'foreign' | 'timeout' }> {
+  const probe = await probePortOccupant(port, Math.min(timeoutMs, 800));
+  if (probe.kind === 'empty') return { stopped: false, reason: 'not_running' };
+  if (probe.kind === 'foreign') return { stopped: false, reason: 'foreign' };
+
+  const pid = probe.health.pid;
+  try {
+    const res = await fetch(`http://${LOOPBACK_HOST}:${port}${OWNER_SHUTDOWN_PATH}`, {
+      method: 'POST',
+      headers: { [OWNER_HEADER]: OWNER_IDENTITY },
+    });
+    if (!res.ok) return { stopped: false, pid, reason: 'foreign' };
+  } catch {
+    // Connection closed mid-shutdown or already gone; verify below.
+  }
+
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const next = await probePortOccupant(port, 300);
+    if (next.kind === 'empty') return { stopped: true, pid };
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  return { stopped: false, pid, reason: 'timeout' };
 }
 
 export async function proxyToolCall(
@@ -219,16 +305,30 @@ export async function proxyToolCall(
   }
 }
 
-async function startOwner(port: number): Promise<LocalBridge> {
+async function startOwner(port: number, options?: BridgeServerOptions): Promise<LocalBridge> {
   const webSocketToken = randomBytes(32).toString('base64url');
-  const httpServer = http.createServer((req, res) => {
-    void handleOwnerHttp(req, res, webSocketToken).catch(() => {
+  const httpMcp = options?.createMcpServer
+    ? createStreamableHttpHandler({ createServer: options.createMcpServer })
+    : null;
+  let httpServer!: http.Server;
+  const closeOwner = async () => {
+    if (httpMcp) await httpMcp.closeAll();
+    stopWebSocketServer();
+    await closeServer(httpServer);
+  };
+  const triggerShutdown = () => {
+    if (options?.onShutdownRequested) options.onShutdownRequested();
+    else void closeOwner();
+  };
+  httpServer = http.createServer((req, res) => {
+    void handleOwnerHttp(req, res, webSocketToken, httpMcp, triggerShutdown).catch(() => {
       if (!res.headersSent) sendText(res, 500, 'internal error');
     });
   });
   try {
     await listenLoopback(httpServer, port);
   } catch (err) {
+    if (httpMcp) await httpMcp.closeAll();
     await closeServer(httpServer);
     throw err;
   }
@@ -237,16 +337,13 @@ async function startOwner(port: number): Promise<LocalBridge> {
     role: 'owner',
     port,
     pid: process.pid,
-    close: async () => {
-      stopWebSocketServer();
-      await closeServer(httpServer);
-    },
+    close: closeOwner,
   };
 }
 
-export async function claimOrAttach(port: number): Promise<LocalBridge> {
+export async function claimOrAttach(port: number, options?: BridgeServerOptions): Promise<LocalBridge> {
   try {
-    return await startOwner(port);
+    return await startOwner(port, options);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== 'EADDRINUSE') throw err;
@@ -267,12 +364,13 @@ export function createResilientToolDispatch(
   port: number,
   initialBridge: LocalBridge,
   onBridgeChange?: (bridge: LocalBridge) => void,
+  options?: BridgeServerOptions,
 ): ToolDispatch {
   let bridge = initialBridge;
   return async (name, args = {}, extra) => {
     if (bridge.role === 'attacher' && !(await probeOwnerHealth(port))) {
       try {
-        bridge = await claimOrAttach(port);
+        bridge = await claimOrAttach(port, options);
       } catch (err) {
         return {
           content: [{ type: 'text', text: String((err as Error).message || err) }],

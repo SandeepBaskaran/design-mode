@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { LOOPBACK_HOST, probeOwnerHealth } from './owner-bridge.js';
+import { MCP_HTTP_PATH } from './streamable-http.js';
 import { SETUP_WORKFLOW_MARKDOWN } from './setup-workflow.js';
 import { parseJsonc } from './jsonc.js';
 
@@ -65,6 +66,8 @@ export interface SetupCliOptions {
   cliPath: string;
   nodePath: string;
   npx?: boolean;
+  http?: boolean;
+  port?: number;
   apply: boolean;
   yes: boolean;
   force: boolean;
@@ -92,6 +95,8 @@ export interface SetupPlan {
   projectRoot: string;
   cliPath: string;
   nodePath: string;
+  http?: boolean;
+  port?: number;
   agents: AgentTarget[];
   files: PlannedFile[];
   errors: string[];
@@ -136,6 +141,8 @@ export function parseSetupArgs(argv: string[], defaults: {
   let cliPath = defaults.defaultCliPath ?? '';
   let nodePath = defaults.execPath ?? process.execPath;
   let npx = false;
+  let http = false;
+  let port = parseInt(process.env.DM_PORT || String(DEFAULT_WS_PORT), 10);
   let apply = false;
   let yes = false;
   let force = false;
@@ -157,6 +164,8 @@ export function parseSetupArgs(argv: string[], defaults: {
     else if (arg === '--force') force = true;
     else if (arg === '--dry-run') dryRun = true;
     else if (arg === '--npx') npx = true;
+    else if (arg === '--http') http = true;
+    else if (arg === '--port') port = parseInt(next(), 10);
     else if (arg === '--project') projectRoot = next();
     else if (arg === '--cli') cliPath = next();
     else if (arg === '--node') nodePath = next();
@@ -169,12 +178,18 @@ export function parseSetupArgs(argv: string[], defaults: {
     }
   }
 
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid port: ${port}`);
+  }
+
   return {
     projectRoot,
     agents: uniqueAgents(agents),
     cliPath,
     nodePath,
     npx,
+    http,
+    port,
     apply,
     yes,
     force,
@@ -326,12 +341,23 @@ export function assertWritablePath(root: string, absPath: string): void {
   }
 }
 
+export function mcpHttpUrl(port = DEFAULT_WS_PORT): string {
+  return `http://${LOOPBACK_HOST}:${port}${MCP_HTTP_PATH}`;
+}
+
 export function mcpServerEntry(
   nodePath: string,
   cliPath: string,
   includeStdioType: boolean,
   useNpx = false,
+  useHttp = false,
+  port = DEFAULT_WS_PORT,
 ): Record<string, unknown> {
+  if (useHttp) {
+    const entry: Record<string, unknown> = { url: mcpHttpUrl(port) };
+    if (includeStdioType) entry.type = 'http';
+    return entry;
+  }
   const entry: Record<string, unknown> = useNpx
     ? { command: 'npx', args: ['-y', NPX_PACKAGE_NAME] }
     : { command: nodePath, args: [cliPath] };
@@ -344,8 +370,11 @@ export function mergeCodexToml(
   command: string,
   args: string[],
   force: boolean,
+  httpUrl?: string,
 ): { next: string; action: FileAction; reason?: string } {
-  const desiredSection = `[mcp_servers.${MCP_SERVER_KEY}]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
+  const desiredSection = httpUrl
+    ? `[mcp_servers.${MCP_SERVER_KEY}]\nurl = ${JSON.stringify(httpUrl)}\n`
+    : `[mcp_servers.${MCP_SERVER_KEY}]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
   if (!existingRaw) {
     return { next: desiredSection, action: 'create' };
   }
@@ -384,6 +413,7 @@ export function mergeOpencodeConfig(
   existing: Record<string, unknown> | null,
   commandArray: string[],
   force: boolean,
+  httpUrl?: string,
 ): { next: Record<string, unknown>; action: FileAction; reason?: string } {
   const base = existing ? { ...existing } : {};
   const mcpRaw = base.mcp;
@@ -396,12 +426,14 @@ export function mergeOpencodeConfig(
   const current = servers[MCP_SERVER_KEY];
   const currentObject = current && typeof current === 'object' && !Array.isArray(current)
     ? current as Record<string, unknown> : {};
-  const mergedEntry: Record<string, unknown> = {
-    ...currentObject,
-    type: 'local',
-    command: commandArray,
-  };
-  delete mergedEntry.url;
+  const mergedEntry: Record<string, unknown> = httpUrl
+    ? { ...currentObject, type: 'remote', url: httpUrl }
+    : { ...currentObject, type: 'local', command: commandArray };
+  if (httpUrl) {
+    delete mergedEntry.command;
+  } else {
+    delete mergedEntry.url;
+  }
   delete mergedEntry.headers;
   if (current && sameJson(current, mergedEntry)) {
     const next = { ...base, mcp: { ...servers, [MCP_SERVER_KEY]: mergedEntry } };
@@ -453,7 +485,13 @@ export function mergeMcpConfig(
   const currentObject = current && typeof current === 'object' && !Array.isArray(current)
     ? current as Record<string, unknown> : {};
   const mergedEntry = { ...currentObject, ...serverEntry };
-  delete mergedEntry.url;
+  if (typeof serverEntry.url === 'string') {
+    delete mergedEntry.command;
+    delete mergedEntry.args;
+    delete mergedEntry.env;
+  } else {
+    delete mergedEntry.url;
+  }
   delete mergedEntry.headers;
   if (!serverEntry.type) delete mergedEntry.type;
   if (current && sameJson(current, mergedEntry)) {
@@ -477,14 +515,19 @@ export function planSetup(opts: {
   cliPath: string;
   nodePath: string;
   npx?: boolean;
+  http?: boolean;
+  port?: number;
   force: boolean;
   homeDir?: string;
 }): SetupPlan {
   const projectRoot = assertSafeProjectRoot(opts.projectRoot, opts.homeDir);
   const useNpx = Boolean(opts.npx);
-  const cliPath = useNpx ? NPX_PACKAGE_NAME : assertAbsoluteExistingCli(opts.cliPath);
+  const useHttp = Boolean(opts.http);
+  const port = opts.port ?? DEFAULT_WS_PORT;
+  const httpUrl = useHttp ? mcpHttpUrl(port) : undefined;
+  const cliPath = useHttp ? httpUrl! : useNpx ? NPX_PACKAGE_NAME : assertAbsoluteExistingCli(opts.cliPath);
   const nodePath = opts.nodePath;
-  if (!useNpx && !path.isAbsolute(nodePath)) {
+  if (!useNpx && !useHttp && !path.isAbsolute(nodePath)) {
     throw new Error(`Node path must be absolute: ${nodePath}`);
   }
   if (opts.agents.length === 0) {
@@ -504,7 +547,7 @@ export function planSetup(opts: {
         const previous = fs.existsSync(mcpAbs) ? fs.readFileSync(mcpAbs, 'utf8') : undefined;
         const command = useNpx ? 'npx' : nodePath;
         const args = useNpx ? ['-y', NPX_PACKAGE_NAME] : [cliPath];
-        const merged = mergeCodexToml(previous ?? null, command, args, opts.force);
+        const merged = mergeCodexToml(previous ?? null, command, args, opts.force, httpUrl);
         if (merged.action === 'collision') {
           errors.push(`${agent.mcpRelative}: ${merged.reason}`);
         }
@@ -519,8 +562,13 @@ export function planSetup(opts: {
       } else {
         const existing = fs.existsSync(mcpAbs) ? readJsonObject(mcpAbs) : null;
         const merged = agent.configFormat === 'opencode-json'
-          ? mergeOpencodeConfig(existing, useNpx ? ['npx', '-y', NPX_PACKAGE_NAME] : [nodePath, cliPath], opts.force)
-          : mergeMcpConfig(existing, mcpServerEntry(nodePath, cliPath, agent.includeStdioType, useNpx), opts.force);
+          ? mergeOpencodeConfig(
+              existing,
+              useNpx ? ['npx', '-y', NPX_PACKAGE_NAME] : [nodePath, cliPath],
+              opts.force,
+              httpUrl,
+            )
+          : mergeMcpConfig(existing, mcpServerEntry(nodePath, cliPath, agent.includeStdioType, useNpx, useHttp, port), opts.force);
         if (existing && merged.action === 'update') {
           warnings.push(`${agent.mcpRelative}: comments and formatting will be normalised to JSON; the original is backed up.`);
         }
@@ -568,14 +616,15 @@ export function planSetup(opts: {
     }
   }
 
-  return { projectRoot, cliPath, nodePath, agents, files, errors, warnings };
+  return { projectRoot, cliPath, nodePath, http: useHttp, port, agents, files, errors, warnings };
 }
 
 export function formatPlan(plan: SetupPlan): string {
+  const endpointLine = plan.http ? `HTTP:    ${plan.cliPath}` : `CLI:     ${plan.nodePath} ${plan.cliPath}`;
   const lines = [
     'Design Mode local agent setup (project scope only)',
     `Project: ${plan.projectRoot}`,
-    `CLI:     ${plan.nodePath} ${plan.cliPath}`,
+    endpointLine,
     `Agents:  ${plan.agents.map((agent) => agent.label).join(', ')}`,
     '',
   ];
@@ -771,6 +820,8 @@ export function setupHelp(): string {
     '',
     '  --project <dir>   Project root (default: current directory)',
     '  --agent <id>      claude-code | cursor | codex | opencode | all (all configures claude-code + cursor)',
+    '  --http            Write Streamable HTTP URL config (http://127.0.0.1:<port>/mcp) instead of stdio',
+    '  --port <n>        Port for --http endpoint (default: DM_PORT or 9960)',
     '  --npx             Write portable `npx -y @designmode-app/mcp-local` MCP config entries',
     '  --cli <abs-path>  Absolute built dist/bin/cli.js or dist/bin/cli.cjs',
     '  --node <abs-path> Absolute node binary (default: current process)',
@@ -819,7 +870,7 @@ export async function runCliCommand(argv: string[], defaults: {
       homeDir: defaults.homeDir,
       defaultCliPath,
     });
-    if (!opts.cliPath && !opts.npx) opts.cliPath = defaultCliPath;
+    if (!opts.cliPath && !opts.npx && !opts.http) opts.cliPath = defaultCliPath;
     await runSetup(opts, { log: defaults.log, confirm: defaults.confirm });
     return 0;
   }
