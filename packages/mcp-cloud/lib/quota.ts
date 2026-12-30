@@ -12,7 +12,7 @@ import { kv } from './kv.js';
 // Default cap. Override per-deployment via env without changing code.
 export const DAILY_TOOL_CALL_LIMIT = (() => {
   const n = parseInt(process.env.DM_DAILY_QUOTA || '', 10);
-  return Number.isFinite(n) && n > 0 ? n : 25;
+  return Number.isFinite(n) && n > 0 ? n : 100;
 })();
 
 function utcDayKey(now = Date.now()): string {

@@ -75,7 +75,7 @@ curl -X POST http://localhost:3000/mcp \
 ## Cost control — daily quota only
 
 The single cost-control lever is a per-tenant **daily tool-call quota**
-(default 25, configurable via `DM_DAILY_QUOTA`). One INCR per call against
+(default 100, configurable via `DM_DAILY_QUOTA`). One INCR per call against
 `quota:{tenantId}:{yyyymmdd}`. Hit the cap and the agent gets a clean MCP
 error explaining when it resets.
 

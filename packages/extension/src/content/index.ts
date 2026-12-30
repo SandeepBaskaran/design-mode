@@ -776,7 +776,11 @@ function dispatchCloudMessage(msg: any) {
       notifyPanel('CHANGES_UPDATE', await getChangesPayload());
       if (msg.requestId) sendRelayResponse(msg.requestId, { ok: true, count });
     })().catch(error => {
-      const response = { ok: false, error: String(error) };
+      const msgText = String(error);
+      const errorCode = /receiving end does not exist|could not establish connection/i.test(msgText)
+        ? 'no_content_script'
+        : 'extension_storage_error';
+      const response = { ok: false, errorCode, error: msgText };
       if (msg.requestId) sendRelayResponse(msg.requestId, response);
       else notifyPanel('COMMENT_ERROR', response);
     });
@@ -865,11 +869,28 @@ function dispatchCloudMessage(msg: any) {
     case 'CLOUD_MARK_COMMENT_RESOLVED': {
       const commentId = msg.payload?.commentId;
       const resolved = msg.payload?.resolved !== false;
-      if (!commentId) { sendRelayResponse(msg.requestId, { ok: false }); return; }
+      if (typeof commentId !== 'string' || !commentId.trim()) {
+        sendRelayResponse(msg.requestId, { ok: false, errorCode: 'invalid_args', error: 'commentId is required' });
+        return;
+      }
       setCommentResolved(commentId, resolved).then(async c => {
-        if (c) { void showCommentPins(); syncCommentChange(c); notifyPanel('CHANGES_UPDATE', await getChangesPayload()); }
-        sendRelayResponse(msg.requestId, { ok: !!c });
-      }).catch(error => sendRelayResponse(msg.requestId, { ok: false, error: String(error) }));
+        if (!c) {
+          sendRelayResponse(msg.requestId, { ok: false, errorCode: 'comment_not_found', error: `No comment found with id ${commentId}` });
+          return;
+        }
+        try {
+          void showCommentPins();
+          syncCommentChange(c);
+          notifyPanel('CHANGES_UPDATE', await getChangesPayload());
+        } catch { /* comment resolve state is already persisted */ }
+        sendRelayResponse(msg.requestId, { ok: true });
+      }).catch(error => {
+        const msgText = String(error);
+        const errorCode = /receiving end does not exist|could not establish connection/i.test(msgText)
+          ? 'no_content_script'
+          : 'extension_storage_error';
+        sendRelayResponse(msg.requestId, { ok: false, errorCode, error: msgText });
+      });
       return;
     }
   }

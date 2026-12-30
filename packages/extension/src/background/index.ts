@@ -187,6 +187,9 @@ async function dispatchBackgroundRelayMessage(msg: any) {
     if (msg.payload?.agentConnected) setBgCloudAgentConnected(true);
     return;
   }
+  if (msg.requestId) {
+    postToCloudInbox({ type: 'RELAY_ACK', responseTo: msg.requestId });
+  }
   const delivered = await forwardCloudRelayToTab(msg);
   if (delivered || !msg.requestId) return;
 
@@ -254,7 +257,7 @@ async function runBackgroundCloudStream(token: string, baseUrl: string, controll
     armIdleTimer(bgCloudConnected ? 5_000 : 60_000);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
-      const resp = await fetch(`${baseUrl}/api/extension/stream`, {
+      const resp = await fetch(`${baseUrl}/api/extension/stream?ack=1`, {
         method: 'GET',
         headers: { 'Authorization': `Bearer ${token}`, 'Accept': 'text/event-stream' },
         signal: attempt.signal,
@@ -1169,16 +1172,41 @@ function dispatchPanelMessage(msg: any, sender: chrome.runtime.MessageSender, se
   if (msg.type === 'CAPTURE_VIEWPORT') {
     const tab = sender.tab;
     const generation = tab?.id == null ? -1 : captureGenerations.get(tab.id) ?? 0;
-    const valid = async () => {
-      if (tab?.id == null || tab.windowId == null) return false;
+    const validateTarget = async (): Promise<{ ok: true } | { ok: false; errorCode: string; error: string }> => {
+      if (tab?.id == null || tab.windowId == null) {
+        return { ok: false, errorCode: 'no_active_tab', error: 'No active browser tab available to capture.' };
+      }
       const [active] = await browser.tabs.query({ active: true, windowId: tab.windowId });
-      return active?.id === tab.id && active.url === tab.url && (captureGenerations.get(tab.id) ?? 0) === generation;
+      if (!active || active.id !== tab.id) {
+        return {
+          ok: false,
+          errorCode: 'no_active_tab',
+          error: 'Inspected browser tab is not active — switch back to the inspected tab and retry.',
+        };
+      }
+      if (active.url !== tab.url || (captureGenerations.get(tab.id) ?? 0) !== generation) {
+        return {
+          ok: false,
+          errorCode: 'tab_unavailable_or_reloading',
+          error: 'Inspected browser tab navigated or reloaded during capture — retry.',
+        };
+      }
+      return { ok: true };
     };
     void (async () => {
-      if (!(await valid())) return sendResponse({ dataUrl: null });
+      const check = await validateTarget();
+      if (!check.ok) return sendResponse({ dataUrl: null, errorCode: check.errorCode, error: check.error });
       const dataUrl = await browser.tabs.captureVisibleTab(tab!.windowId, { format: 'png' });
-      sendResponse({ dataUrl: await valid() ? dataUrl : null });
-    })().catch(() => sendResponse({ dataUrl: null }));
+      const recheck = await validateTarget();
+      if (!recheck.ok) return sendResponse({ dataUrl: null, errorCode: recheck.errorCode, error: recheck.error });
+      sendResponse({ dataUrl });
+    })().catch((err) => {
+      const message = err instanceof Error ? err.message : String(err || 'Capture failed');
+      const errorCode = /chrome:\/\/|edge:\/\/|about:|moz-extension:|restricted|cannot access|extensions gallery/i.test(message)
+        ? 'restricted_url'
+        : 'screenshot_capture_failed';
+      sendResponse({ dataUrl: null, errorCode, error: message });
+    });
     return true;
   }
 

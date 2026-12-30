@@ -37,6 +37,10 @@ export async function GET(req: Request): Promise<Response> {
 
   const started = Date.now();
   const tenantId = row.tenantId;
+  let ackCapable = false;
+  try {
+    ackCapable = new URL(req.url, 'https://relay.invalid').searchParams.get('ack') === '1';
+  } catch { /* default false */ }
   const ctrl = new AbortController();
   // Tie our long read to the underlying request lifetime — when the
   // browser closes the SSE, AbortSignal fires and the loop exits.
@@ -77,7 +81,7 @@ export async function GET(req: Request): Promise<Response> {
         return true;
       };
       await send('hello', JSON.stringify({ tenantId, version: '3.4.0' }));
-      try { await touchExtensionPresence(tenantId); } catch {}
+      try { await touchExtensionPresence(tenantId, undefined, { ackCapable }); } catch {}
 
       // Initial presence snapshot so the side panel doesn't wait
       // up to 30s for the first poll tick.
@@ -93,7 +97,7 @@ export async function GET(req: Request): Promise<Response> {
       const heartbeat = setInterval(async () => {
         try {
           if (await isAuthorized()) {
-            await touchExtensionPresence(tenantId);
+            await touchExtensionPresence(tenantId, undefined, { ackCapable });
             controller.enqueue(encoder.encode(`: ping ${Date.now()}\n\n`));
           }
         }
@@ -138,7 +142,7 @@ export async function GET(req: Request): Promise<Response> {
         if (deadline.signal.aborted && !ctrl.signal.aborted) {
           sentReconnect = await send('reconnect', JSON.stringify({ reason: 'max_duration' }));
           if (sentReconnect) {
-            try { await touchExtensionPresence(tenantId, 15); } catch {}
+            try { await touchExtensionPresence(tenantId, 15, { ackCapable }); } catch {}
           }
           logEvent('stream.reconnect', { tenantId, latencyMs: Date.now() - started });
         }

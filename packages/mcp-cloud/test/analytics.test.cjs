@@ -584,3 +584,90 @@ test('mcp-cloud exposes get_more_tools and captures scrubbed $mcp_missing_capabi
     else process.env.POSTHOG_PROJECT_TOKEN = prevToken;
   }
 });
+
+test('ack-capable extension presence supports RELAY_ACK and fast-fails stale tabs at ACK timeout', async () => {
+  const prevToken = process.env.POSTHOG_PROJECT_TOKEN;
+  const prevFetch = globalThis.fetch;
+  process.env.POSTHOG_PROJECT_TOKEN = 'phc_test_ack_token_123';
+  const capturedBatches = [];
+  globalThis.fetch = async (url, init) => {
+    const parsedUrl = new URL(String(url));
+    if (parsedUrl.protocol === 'https:' && parsedUrl.hostname === 'us.i.posthog.com') {
+      const body = decodeBody(init?.body);
+      capturedBatches.push(body);
+      const results = {};
+      for (const item of body.batch || []) if (item?.uuid) results[item.uuid] = { result: 'ok' };
+      return new Response(JSON.stringify({ results }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error(`Unexpected fetch to ${url}`);
+  };
+
+  try {
+    const f = loadMcpCloud();
+    const auth = f.load('lib/auth.ts');
+    await auth.storeToken('dm_ack_tok', 't_ack_user');
+    const presence = f.load('lib/presence.ts');
+    const mcp = f.load('api/mcp.ts');
+    const inbox = f.load('api/extension/inbox.ts');
+
+    // 1. Simulate SSE connection from an ack-capable extension (?ack=1)
+    await presence.touchExtensionPresence('t_ack_user', 40, { ackCapable: true });
+    assert.equal(await presence.getExtensionPresenceState('t_ack_user'), 'online_ack');
+
+    // Non-ACK inbox push preserves ack capability
+    await inbox.POST(new Request('https://relay.test/api/extension/inbox', {
+      method: 'POST',
+      headers: { authorization: 'Bearer dm_ack_tok', 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'SESSION_UPDATE', payload: { pageUrl: 'https://example.com', styleChanges: [] } }),
+    }));
+    assert.equal(await presence.getExtensionPresenceState('t_ack_user'), 'online_ack');
+
+    // 2. When RELAY_ACK arrives, awaiting continues cleanly until RELAY_RESPONSE arrives
+    const pendingSuccess = mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer dm_ack_tok', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_changes', arguments: {} } }),
+    }));
+    for (let i = 0; i < 200 && !f.inbound.some(m => m.message?.requestId); i++) {
+      await new Promise(r => setTimeout(r, 5));
+    }
+    const ackReq = f.inbound.find(m => m.message?.requestId).message;
+    await inbox.POST(new Request('https://relay.test/api/extension/inbox', {
+      method: 'POST',
+      headers: { authorization: 'Bearer dm_ack_tok', 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'RELAY_ACK', responseTo: ackReq.requestId }),
+    }));
+    await inbox.POST(new Request('https://relay.test/api/extension/inbox', {
+      method: 'POST',
+      headers: { authorization: 'Bearer dm_ack_tok', 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'RELAY_RESPONSE', responseTo: ackReq.requestId, payload: { styleChanges: [{ id: 's1' }] } }),
+    }));
+    const okJson = await (await pendingSuccess).json();
+    assert.equal(okJson.result.isError, undefined);
+    assert.match(okJson.result.content[0].text, /"s1"/);
+
+    // 3. When no RELAY_ACK arrives, fast-fails well below 12s, clears stale presence, and classifies as extension_disconnected
+    const t0 = Date.now();
+    const staleRes = await (await mcp.POST(new Request('https://relay.test/api/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer dm_ack_tok', 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_screenshot', arguments: {} } }),
+    }))).json();
+    const elapsed = Date.now() - t0;
+    assert.ok(elapsed < 4500, `Expected stale ACK fail-fast (<4500ms), got ${elapsed}ms`);
+    assert.equal(staleRes.result.isError, true);
+    assert.match(staleRes.result.content[0].text, /Browser offline/);
+    assert.equal(await presence.getExtensionPresenceState('t_ack_user'), 'offline');
+
+    const events = capturedBatches.flatMap(b => Array.isArray(b.batch) ? b.batch : [b]);
+    const disconnectEv = events.find(e => e.event === '$mcp_tool_call' && e.properties?.$mcp_tool_name === 'get_screenshot');
+    assert.equal(disconnectEv.properties.$mcp_is_error, true);
+    assert.equal(disconnectEv.properties.$mcp_error_type, 'extension_disconnected');
+    assert.equal(disconnectEv.properties.$mcp_error_subcode, 'extension_disconnected');
+    assert.equal(disconnectEv.properties.was_extension_online, false);
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevToken === undefined) delete process.env.POSTHOG_PROJECT_TOKEN;
+    else process.env.POSTHOG_PROJECT_TOKEN = prevToken;
+  }
+});

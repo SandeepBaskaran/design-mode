@@ -10,7 +10,7 @@
 // ============================================================
 
 import { authenticate } from '../../lib/auth.js';
-import { publishResponse, saveTenantSnapshot, type RelayMessage } from '../../lib/store.js';
+import { publishAck, publishResponse, saveTenantSnapshot, type RelayMessage } from '../../lib/store.js';
 import { touchExtensionPresence } from '../../lib/presence.js';
 import { logEvent } from '../../lib/log.js';
 import { corsHeaders, preflight, withCors } from '../../lib/cors.js';
@@ -53,13 +53,18 @@ export async function POST(req: Request): Promise<Response> {
     responseTo: typeof parsed.responseTo === 'string' ? parsed.responseTo : undefined,
     payload: parsed.payload,
   };
-  try { await touchExtensionPresence(row.tenantId); } catch {}
-  if (msg.responseTo) {
-    await publishResponse(row.tenantId, msg.responseTo, msg);
-  } else if (msg.type === 'SESSION_UPDATE' && msg.payload && typeof msg.payload === 'object') {
-    await saveTenantSnapshot(row.tenantId, { changes: msg.payload });
-  } else if (msg.type === 'HANDOFF' && msg.payload && typeof msg.payload === 'object') {
-    await saveTenantSnapshot(row.tenantId, { handoff: msg.payload });
+  if (msg.type === 'RELAY_ACK' && msg.responseTo) {
+    try { await touchExtensionPresence(row.tenantId, undefined, { ackCapable: true }); } catch {}
+    await publishAck(row.tenantId, msg.responseTo);
+  } else {
+    try { await touchExtensionPresence(row.tenantId); } catch {}
+    if (msg.responseTo) {
+      await publishResponse(row.tenantId, msg.responseTo, msg);
+    } else if (msg.type === 'SESSION_UPDATE' && msg.payload && typeof msg.payload === 'object') {
+      await saveTenantSnapshot(row.tenantId, { changes: msg.payload });
+    } else if (msg.type === 'HANDOFF' && msg.payload && typeof msg.payload === 'object') {
+      await saveTenantSnapshot(row.tenantId, { handoff: msg.payload });
+    }
   }
   logEvent('inbox.publish', {
     tenantId: row.tenantId, type: msg.type,
